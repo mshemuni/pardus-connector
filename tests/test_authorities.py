@@ -7,7 +7,9 @@ import pytest
 from conftest import DER, Authority
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
+from fake_policies import AUTHENTICATED, COMPUTERS, EVERYONE, NESTED, OTHER_RIGHT, OTHERS, PC, ace, permissions, sid
 
+from pardus_connector import ca_settings
 from pardus_connector.connectors.enrolled import EnrolledCertificateSSO
 from pardus_connector.daemon import wire
 from pardus_connector.enrollment import kerberos, utils
@@ -21,7 +23,9 @@ from pardus_connector.frontends.texts import Texts
 DC = "dc1.example.org"
 CONFIGURATION = "CN=Configuration,DC=example,DC=org"
 CLIENT, SERVER, ANY, SMARTCARD = "1.3.6.1.5.5.7.3.2", "1.3.6.1.5.5.7.3.1", "2.5.29.37.0", "1.3.6.1.4.1.311.20.2.2"
-MACHINE, DNS = 0x40, 0x08000000
+MACHINE, DNS, UPN = 0x40, 0x08000000, 0x02000000
+ENROLL, AUTO_ENROLL = "0e10c968-78fb-11d2-90d4-00c04f79dc55", "a05b8cc2-17bc-4802-a710-e7c15ab866a2"
+ADMINS, USERS, CONTROLLERS = (sid(21, 1, 2, 3, number) for number in (512, 513, 516))
 
 
 def ldif(name, **attributes):
@@ -40,6 +44,12 @@ def template(name="Machine8021X", flags=131680, names=DNS, purposes=(CLIENT, SER
     return ldif(name, flags=flags, msPKI_Certificate_Name_Flag=names, pKIExtendedKeyUsage=purposes, **more)
 
 
+def allowed(*who):
+    """A template's permissions as AD CS sets them: everyone may read it, administrators all, and these may enroll."""
+    everything, read = ace(ADMINS, right=None, mask=0xF00FF), ace(AUTHENTICATED, right=None, mask=0x20094)
+    return permissions(*(ace(each, right=ENROLL) for each in (*who, ADMINS)), everything, read)
+
+
 class Tools:
     """klist, kinit and ldapsearch, with an Active Directory for each controller."""
 
@@ -47,6 +57,8 @@ class Tools:
         self.keytab = keytab
         self.configuration = f"dn:\nconfigurationNamingContext: {CONFIGURATION}\n\n"
         self.authorities = self.templates = ""
+        self.computer = ldif("PC1")
+        self.groups = ldif("PC1", objectSid=PC, tokenGroups=[COMPUTERS, NESTED])  # or what is raised
         self.failing = {}  # the controller, or a tool -> (status, output)
         self.calls = []
 
@@ -67,8 +79,15 @@ class Tools:
         base = command[command.index("-b") + 1]
         if not base:
             return self.configuration
+        if "(sAMAccountName=PC1$)" in " ".join(command):
+            return self.computer
+        if base == "CN=PC1,DC=x":
+            if isinstance(self.groups, Exception):
+                raise self.groups
+            return self.groups
         assert base.endswith(f",CN=Public Key Services,CN=Services,{CONFIGURATION}")
         answer = self.authorities if base.startswith("CN=Enrollment Services,") else self.templates
+        assert ("nTSecurityDescriptor" in command) == ("!1.2.840.113556.1.4.801=::MAMCAQQ=" in command)  # else AD gives nothing
         if answer is None:
             raise CommandFailed(command=" ".join(command), status=32, output="No such object (32)")
         return answer
@@ -227,6 +246,113 @@ def test_an_entry_that_cant_be_used_is_left_out(tools, look, entry, caplog):
     assert "ignoring the certification authority" in caplog.text
 
 
+# --- who may use a template (#146) --------------------------------------------------------------
+
+
+def standard():
+    """What a CA offers right after its installation, with who may use it."""
+    return "".join(
+        template(name, flags, names, purposes, nTSecurityDescriptor=allowed(*who))
+        for name, flags, names, purposes, who in [
+            ("Administrator", 0x2003A, UPN, (CLIENT,), ()),
+            ("DomainController", 0x1006C, DNS, (CLIENT, SERVER), (CONTROLLERS,)),
+            ("DomainControllerAuthentication", 0x20060, DNS, (CLIENT, SERVER, SMARTCARD), (CONTROLLERS,)),
+            ("KerberosAuthentication", 0x20060, DNS, (CLIENT, SERVER, SMARTCARD), (CONTROLLERS,)),
+            ("Machine", 0x10060, DNS, (CLIENT, SERVER), (COMPUTERS,)),
+            ("User", 0x1023A, UPN, (CLIENT,), (USERS,)),
+            ("WebServer", 0x10241, 1, (SERVER,), ()),
+        ]
+    )
+
+
+STANDARD = ("Administrator", "DomainController", "DomainControllerAuthentication", "KerberosAuthentication", "Machine", "User", "WebServer")
+
+
+def those(templates):
+    return [each.name for each in templates]
+
+
+def test_a_standard_certificate_server_has_one_template_for_a_pc_and_one_for_users(tools, look):
+    tools.authorities, tools.templates = service(templates=STANDARD), standard()
+    found = look()
+    (authority,) = found.authorities
+    assert (those(authority.fitting), those(authority.fitting_users)) == (["Machine"], ["User"])
+    assert those(authority.refused) == ["DomainController", "DomainControllerAuthentication", "KerberosAuthentication"]
+    assert those(authority.refused_users) == ["Administrator"]
+    assert authorities.choose(INFO, {}, found).settings["template"] == "Machine"
+    assert ca_settings.choose(["template"], {}, found, for_users=True).settings == {"template": "User"}
+    assert wire.unpack_directory(wire.pack_directory(found)) == found
+
+
+@pytest.mark.parametrize(
+    ("aces", "fits"),
+    [
+        ([ace(PC, right=ENROLL)], True),
+        ([ace(COMPUTERS, right=ENROLL)], True),
+        ([ace(NESTED, right=ENROLL)], True),  # a group in a group
+        ([ace(AUTHENTICATED, right=ENROLL)], True),
+        ([ace(EVERYONE, right=ENROLL)], True),
+        ([ace(OTHERS, right=ENROLL)], False),
+        ([ace(NESTED, right=ENROLL, allow=False), ace(COMPUTERS, right=ENROLL)], False),
+        ([ace(OTHERS, right=ENROLL, allow=False), ace(COMPUTERS, right=ENROLL)], True),
+        ([ace(COMPUTERS, right=None, mask=0xF01FF)], True),  # full control
+        ([ace(COMPUTERS, right=None, mask=0x20094)], False),  # only reading
+        ([ace(COMPUTERS, right=AUTO_ENROLL)], False),  # it doesn't stand for the other one
+        ([ace(COMPUTERS, right=OTHER_RIGHT)], False),
+        ([ace(COMPUTERS, right=ENROLL, flags=0x08)], False),  # only for what is below it
+        ([], False),
+        ([ace(COMPUTERS, kind=0x0B, right=ENROLL)], True),  # with a condition: the CA decides
+    ],
+)
+def test_who_a_template_for_pcs_is_for(tools, look, aces, fits):
+    tools.authorities, tools.templates = service(), template(nTSecurityDescriptor=permissions(*aces))
+    (authority,) = look().authorities
+    assert authority.templates[0].obstacles == (() if fits else (Obstacle.NOT_ALLOWED,))
+    assert those(authority.fitting) == (["Machine8021X"] if fits else [])
+    assert those(authority.refused) == ([] if fits else ["Machine8021X"])
+
+
+@pytest.mark.parametrize(
+    ("who", "fits"),
+    [
+        (USERS, True), (AUTHENTICATED, True), (EVERYONE, True),
+        (NESTED, False),  # the PC is in it, which says nothing about its users
+        (COMPUTERS, False), (OTHERS, False),
+        (sid(21, 9, 9, 9, 513), False),  # another domain's users
+    ],
+)  # fmt: skip
+def test_who_a_template_for_people_is_for(tools, look, who, fits):
+    tools.authorities = service(templates=["User8021X"])
+    tools.templates = template("User8021X", 0x1023A, UPN, (CLIENT,), nTSecurityDescriptor=permissions(ace(who, right=ENROLL)))
+    (authority,) = look().authorities
+    assert authority.templates[0].user_obstacles == (() if fits else (Obstacle.NOT_FOR_EVERYONE,))
+    assert (those(authority.fitting_users), those(authority.refused_users)) == ((["User8021X"], []) if fits else ([], ["User8021X"]))
+
+
+@pytest.mark.parametrize("more", [{}, *({"nTSecurityDescriptor": each} for each in (b"\x01", b"\xff" * 80, allowed(OTHERS)[:-9]))])
+def test_a_template_whose_permissions_cant_be_understood_stays_in_the_choice(tools, look, caplog, more):
+    tools.authorities, tools.templates = service(), template(**more)
+    assert those(look().authorities[0].fitting) == ["Machine8021X"]
+    assert "the permissions of the certificate template 'Machine8021X' can't be understood" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("computer", "groups"),
+    [
+        (None, CommandFailed(command="ldapsearch", status=52, output="Server is unavailable (52)")),
+        (None, ldif("PC1", objectSid=PC)),
+        (None, ldif("PC1", tokenGroups=[COMPUTERS])),
+        ("", None),
+    ],
+)
+def test_without_the_pcs_groups_no_template_is_left_out(tools, look, caplog, computer, groups):
+    tools.authorities, tools.templates = service(templates=STANDARD), standard()
+    tools.computer, tools.groups = tools.computer if computer is None else computer, tools.groups if groups is None else groups
+    (authority,) = look().authorities
+    assert len(authority.fitting) == 4 and authority.refused == ()
+    assert computer is not None or "can't tell which certificate templates this machine may use" in caplog.text
+
+
 # --- nothing found ----------------------------------------------------------------------------
 
 
@@ -354,6 +480,19 @@ def test_a_ca_without_a_fitting_template_doesnt_count():
     assert choose(useless) == authorities.Choice({"controller": DC}) == choose()
 
 
+def test_a_template_for_others_is_never_chosen_but_named():
+    mine, others = Template("Mine"), Template("Others", obstacles=(Obstacle.NOT_ALLOWED,), user_obstacles=(Obstacle.NOT_FOR_EVERYONE,))
+    never = Template("Never", "", (Obstacle.NOT_FOR_COMPUTERS, Obstacle.NOT_ALLOWED), (Obstacle.NOT_FOR_USERS, Obstacle.NOT_FOR_EVERYONE))
+    both, only = Listed("ca1.example.org", "One", templates=(mine, others)), Listed("ca2.example.org", "Two", templates=(others, never))
+    assert (choose(both, only).settings["template"], choose(both, only).refused) == ("Mine", ())
+    assert choose(only) == authorities.Choice({"controller": DC}, refused=("Others",))
+    assert choose(both, only, ca_name="Two").refused == ("Others",)
+    assert choose(only, ca_name="Elsewhere").refused == ()
+    assert ca_settings.choose(["template"], {}, Directory(DC, (only,)), for_users=True).refused == ("Others",)
+    given = choose(both, only, template="others", ca_name="Two")  # whoever names it knows better
+    assert (given.settings["ca_host"], given.refused) == ("ca2.example.org", ())
+
+
 def test_no_certificate_in_active_directory():
     assert "issuer" not in choose(Listed("ca1.example.org", "Example CA", templates=(FITS,))).settings
 
@@ -386,6 +525,18 @@ def test_a_ca_is_shown_with_what_fits_and_on_request_the_rest():
     title, lines = authorities.authority(Texts("en"), Listed("h", "Short", "Long name", templates=(WEB,)))
     assert title == "Short (Long name)"
     assert lines[1:] == ["Certificate: Active Directory has none that is valid today", "Template: none is for logging a computer in to a network"]  # fmt: skip
+
+
+def test_a_ca_whose_templates_are_for_others():
+    others = Template("DomainController", "Domain Controller", (Obstacle.NOT_ALLOWED,))
+    item = Listed("h", "CA", templates=(others, WEB))
+    line = "Template: this PC isn't allowed to use any that fits: DomainController (Domain Controller)"
+    assert authorities.authority(Texts("en"), item)[1][2:] == [line]
+    assert "Doesn't fit: DomainController (Domain Controller): this PC isn't allowed to use it" in authorities.authority(Texts("en"), item, True)[1]
+    assert authorities.authority(Texts("en"), Listed("h", "CA", templates=(others, FITS)))[1][2:] == ["Template: Machine8021X"]
+    said = authorities.nothing(Texts("en"), choose(item))
+    assert said.startswith("This PC isn't allowed to use any certificate template that fits: DomainController. An administrator")
+    assert authorities.nothing(Texts("en"), choose()).startswith("Active Directory lists no CA that fits")
 
 
 def test_every_obstacle_has_a_text():

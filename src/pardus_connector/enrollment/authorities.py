@@ -11,7 +11,7 @@ what was found (Q101).
 """
 
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -23,7 +23,8 @@ from pardus_connector import utils as root_utils
 from pardus_connector.certificates import load_certificate
 from pardus_connector.enrollment import utils
 from pardus_connector.enrollment.controllers import ask, can_be_read, find_controllers
-from pardus_connector.enrollment.kerberos import Entry, Runner, read_entries, run_tool
+from pardus_connector.enrollment.kerberos import Account, Entry, Runner, read_computer, read_entries, run_tool
+from pardus_connector.enrollment.permissions import Identity, has_right, read_identity
 from pardus_connector.enrollment.utils import Checker, Fixer, Obstacle
 from pardus_connector.errors import CommandFailed, DirectoryNotRead
 
@@ -36,10 +37,10 @@ class Template:
 
     name: str
     label: str = ""  # the display name, which is what the CA's own tools show
-    # Why a certificate from it is of no use to log a machine in to a network. Empty if it fits. Whether the CA gives
-    # this machine one is only known when it is asked.
+    # Why this machine can't log in to a network with a certificate from it. Empty if it fits. The CA has permissions of
+    # its own, so whether it gives this machine one is only known when it is asked.
     obstacles: tuple[Obstacle, ...] = ()
-    user_obstacles: tuple[Obstacle, ...] = ()  # the same for logging in a person
+    user_obstacles: tuple[Obstacle, ...] = ()  # the same for any user of the domain
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,16 @@ class Authority:
         """The templates for logging people in to a network."""
         return tuple(template for template in self.templates if not template.user_obstacles)
 
+    @property
+    def refused(self) -> tuple[Template, ...]:
+        """The templates that would be for logging a machine in, but that this one may not use."""
+        return tuple(template for template in self.templates if template.obstacles == (Obstacle.NOT_ALLOWED,))
+
+    @property
+    def refused_users(self) -> tuple[Template, ...]:
+        """The templates that would be for logging people in, but that not everyone may use."""
+        return tuple(template for template in self.templates if template.user_obstacles == (Obstacle.NOT_FOR_EVERYONE,))
+
 
 @dataclass(frozen=True)
 class Directory:
@@ -102,7 +113,21 @@ def look_up(
     is_there: Callable[[str], bool] = can_be_read,
 ) -> Directory:
     """Ask ``controller``, or else the first domain controller in DNS that can tell. Raises what ``ask()`` does."""
-    return ask(controller, lambda host, _account, cache: read_directory(host, cache, run), run, find, is_there)
+
+    def read(host: str, account: Account, cache: str) -> Directory:
+        return read_directory(host, cache, run, lambda: _identity(account, host, cache, run))
+
+    return ask(controller, read, run, find, is_there)
+
+
+def _identity(account: Account, controller: str, cache: str, run: Runner) -> Identity | None:
+    """The machine's own, or ``None`` if the controller doesn't tell: then nobody can say yet which templates it may use."""
+    try:
+        computer = read_computer(account, controller, cache, run)
+        return None if computer is None else read_identity(account.name, computer.dn, controller, cache, run)
+    except (CommandFailed, DirectoryNotRead) as error:
+        log.warning("can't tell which certificate templates this machine may use: %s", error)
+        return None
 
 
 def read_configuration(controller: str, cache: str, run: Runner = run_tool) -> str:
@@ -114,14 +139,19 @@ def read_configuration(controller: str, cache: str, run: Runner = run_tool) -> s
     return configuration
 
 
-def read_directory(controller: str, cache: str, run: Runner = run_tool) -> Directory:
-    """What ``controller`` tells, with the ticket in ``cache``. Raises ``CommandFailed`` or ``DirectoryNotRead``."""
+def read_directory(
+    controller: str, cache: str, run: Runner = run_tool, identify: Callable[[], Identity | None] = lambda: None
+) -> Directory:
+    """What ``controller`` tells, with the ticket in ``cache``. Raises ``CommandFailed`` or ``DirectoryNotRead``.
+
+    ``identify`` gives the machine's identity, which tells the templates that it may use.
+    """
     configuration = read_configuration(controller, cache, run)
 
-    def children(container: str, kind: str, attributes: Iterable[str]) -> list[Entry]:
+    def children(container: str, kind: str, attributes: Iterable[str], options: Iterable[str] = ()) -> list[Entry]:
         base = container.format(configuration=configuration)
         try:
-            return read_entries(base, f"(objectClass={kind})", attributes, controller, cache, run, scope="one")
+            return read_entries(base, f"(objectClass={kind})", attributes, controller, cache, run, scope="one", options=options)
         except CommandFailed as error:
             if error.values["status"] == utils.LDAP_NO_SUCH_OBJECT:  # nothing was ever set up there
                 return []
@@ -133,11 +163,13 @@ def read_directory(controller: str, cache: str, run: Runner = run_tool) -> Direc
     )  # fmt: skip
     if not found:
         return Directory(controller)
-    attributes = ["cn", "displayName", "flags", "pKIExtendedKeyUsage", "msPKI-Certificate-Name-Flag", "msPKI-RA-Signature"]
-    templates = {
-        entry.text("cn").lower(): _template(entry)
-        for entry in children(utils.CERTIFICATE_TEMPLATES, "pKICertificateTemplate", attributes)
-    }
+    listed = children(
+        utils.CERTIFICATE_TEMPLATES, "pKICertificateTemplate",
+        ["cn", "displayName", "flags", "pKIExtendedKeyUsage", "msPKI-Certificate-Name-Flag", "msPKI-RA-Signature", "nTSecurityDescriptor"],
+        utils.WITH_PERMISSIONS,
+    )  # fmt: skip
+    identity = identify() if listed else None
+    templates = {entry.text("cn").lower(): _template(entry, identity) for entry in listed}
     authorities = [authority for entry in found if (authority := _authority(entry, templates)) is not None]
     return Directory(controller, tuple(sorted(authorities, key=lambda each: (each.name.lower(), each.host))))
 
@@ -176,7 +208,16 @@ def _certificates(name: str, found: Iterable[bytes]) -> list[CaCertificate]:
     return [each for _, each in sorted(usable, key=lambda pair: pair[0], reverse=True)]
 
 
-def _template(entry: Entry) -> Template:
+def _refuses(entry: Entry, members: Collection[bytes]) -> bool:
+    """Whether the template's permissions don't let them request a certificate. What can't be told is no refusal: the CA decides."""
+    try:
+        return not has_right(b"".join(entry.values("nTSecurityDescriptor")[:1]), utils.ENROLL, members)
+    except ValueError as error:
+        log.warning("the permissions of the certificate template %r can't be understood: %s", entry.text("cn"), error)
+        return False
+
+
+def _template(entry: Entry, identity: Identity | None) -> Template:
     purposes, names = entry.texts("pKIExtendedKeyUsage"), entry.number("msPKI-Certificate-Name-Flag")
     for_machines = bool(entry.number("flags") & utils.TEMPLATE_FOR_MACHINES)
     both = {
@@ -186,6 +227,10 @@ def _template(entry: Entry) -> Template:
     }
     machines = {Obstacle.NOT_FOR_COMPUTERS: not for_machines, Obstacle.NO_DNS_NAME: not names & utils.TEMPLATE_DNS_NAME}
     users = {Obstacle.NOT_FOR_USERS: for_machines, Obstacle.NO_PRINCIPAL_NAME: not names & utils.TEMPLATE_PRINCIPAL_NAME}
+
+    if identity is not None:
+        machines[Obstacle.NOT_ALLOWED] = _refuses(entry, identity.machine)
+        users[Obstacle.NOT_FOR_EVERYONE] = _refuses(entry, identity.any_user)
 
     def those(checks: Mapping[Obstacle, bool]) -> tuple[Obstacle, ...]:
         return tuple(obstacle for obstacle in Obstacle if checks.get(obstacle))

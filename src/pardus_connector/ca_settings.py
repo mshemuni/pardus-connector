@@ -6,7 +6,7 @@ choice: whoever asks is told what there is.
 """
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from pardus_connector.connectors import Connector
 from pardus_connector.enrollment.authorities import Authority, Directory
@@ -21,6 +21,7 @@ class Choice:
     # What the person has to choose, and between what: a setting's name with its possible values.
     open: str = ""
     options: tuple[str, ...] = ()
+    refused: tuple[str, ...] = ()  # if nothing fits: the templates that would, but whose permissions are for others
 
 
 def missing(names: Iterable[str], settings: Mapping[str, object]) -> list[str]:
@@ -42,9 +43,9 @@ def choose(names: Iterable[str], settings: Mapping[str, object], directory: Dire
     def templates(authority: Authority) -> list[str]:
         return [template.name for template in (authority.fitting_users if for_users else authority.fitting)]
 
-    fitting = [each for each in directory.authorities if _is_as_given(each, settings)]
+    given = fitting = [each for each in directory.authorities if _is_as_given(each, settings)]
     if "template" in wanted:
-        fitting = [each for each in fitting if templates(each)]
+        fitting = [each for each in given if templates(each)]
     else:  # a CA that doesn't list the template that was given is better than none
         name = str(settings["template"]).lower()
         fitting = [each for each in fitting if name in {template.name.lower() for template in each.templates}] or fitting
@@ -54,7 +55,8 @@ def choose(names: Iterable[str], settings: Mapping[str, object], directory: Dire
             return choice(open="ca_name", options=titles)
         return choice(open="ca_host", options=[each.host for each in fitting])
     if not fitting:
-        return choice()
+        refused = {each.name for item in given for each in (item.refused_users if for_users else item.refused)}
+        return replace(choice(), refused=tuple(sorted(refused, key=str.lower)))
     authority = fitting[0]
     found |= {"ca_host": authority.host, "ca_name": authority.name}
     if authority.certificates:

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: pardus-connector 0.3.0\n"
 "Report-Msgid-Bugs-To: https://github.com/mshemuni/pardus-connector/issues\n"
-"POT-Creation-Date: 2026-12-26 12:21+0300\n"
+"POT-Creation-Date: 2026-12-28 10:05+0300\n"
 "PO-Revision-Date: 2026-12-18 11:52+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: Turkish\n"
@@ -688,11 +688,6 @@ msgstr "CA'nın eksik ayarları Active Directory'den alınamadı: {reason}"
 #, python-brace-format
 msgid "Active Directory has more than one that fits; choose with {option}: {options}. `pardus-connector certificate authorities` shows them."
 msgstr "Active Directory'de birden fazla uygun seçenek var; {option} ile seçin: {options}. Bunları `pardus-connector certificate authorities` gösterir."
-
-#: src/pardus_connector/cli/commands.py
-#: src/pardus_connector/frontends/filling.py
-msgid "Active Directory lists no CA that fits, or this PC may not see it. `pardus-connector certificate authorities --all` shows what there is."
-msgstr "Active Directory'de uygun bir CA yok ya da bu bilgisayarın onu görme izni yok. Var olanları `pardus-connector certificate authorities --all` gösterir."
 
 #: src/pardus_connector/cli/commands.py
 #: src/pardus_connector/frontends/filling.py
@@ -1620,8 +1615,25 @@ msgid "a request needs somebody else's signature"
 msgstr "istek için başka birinin imzası gerekiyor"
 
 #: src/pardus_connector/frontends/authorities.py
+msgid "this PC isn't allowed to use it"
+msgstr "bu bilgisayarın onu kullanma izni yok"
+
+#: src/pardus_connector/frontends/authorities.py
+msgid "not every user of the domain is allowed to use it"
+msgstr "etki alanındaki bütün kullanıcılara açık değil"
+
+#: src/pardus_connector/frontends/authorities.py
 msgid "Active Directory has no such template"
 msgstr "Active Directory'de böyle bir şablon yok"
+
+#: src/pardus_connector/frontends/authorities.py
+#, python-brace-format
+msgid "This PC isn't allowed to use any certificate template that fits: {templates}. An administrator of the CA can provide one for it, or you can name another template yourself."
+msgstr "Bu bilgisayarın, uygun sertifika şablonlarından hiçbirini kullanma izni yok: {templates}. CA'nın bir yöneticisi ona uygun bir şablon sunabilir ya da siz başka bir şablon belirtebilirsiniz."
+
+#: src/pardus_connector/frontends/authorities.py
+msgid "Active Directory lists no CA that fits, or this PC may not see it. `pardus-connector certificate authorities --all` shows what there is."
+msgstr "Active Directory'de uygun bir CA yok ya da bu bilgisayarın onu görme izni yok. Var olanları `pardus-connector certificate authorities --all` gösterir."
 
 #: src/pardus_connector/frontends/authorities.py
 #, python-brace-format
@@ -1646,6 +1658,11 @@ msgstr "Sertifika: Active Directory'de bugün geçerli olan yok"
 #, python-brace-format
 msgid "Template: {template}"
 msgstr "Şablon: {template}"
+
+#: src/pardus_connector/frontends/authorities.py
+#, python-brace-format
+msgid "Template: this PC isn't allowed to use any that fits: {templates}"
+msgstr "Şablon: bu bilgisayarın uygun olanlardan hiçbirini kullanma izni yok: {templates}"
 
 #: src/pardus_connector/frontends/authorities.py
 msgid "Template: none is for logging a computer in to a network"
@@ -2216,6 +2233,16 @@ msgstr "güvenilen CA {subject} bugün geçerli değil"
 #, python-brace-format
 msgid "more than one fits: {options}. The settings file on this PC can name one, in [defaults {connector}]"
 msgstr "birden fazla uygun seçenek var: {options}. Biri, bu bilgisayardaki ayar dosyasında [defaults {connector}] bölümünde belirtilebilir"
+
+#: src/pardus_connector/group_policy/reader.py
+#, python-brace-format
+msgid "this PC may not use the certificate templates that fit: {templates}. An administrator of the CA can provide one for it, or the settings file on this PC can name another one, in [defaults {connector}]"
+msgstr "bu bilgisayarın, uygun sertifika şablonlarını kullanma izni yok: {templates}. CA'nın bir yöneticisi ona uygun bir şablon sunabilir ya da bu bilgisayardaki ayar dosyasında, [defaults {connector}] bölümünde başka bir şablon belirtilebilir"
+
+#: src/pardus_connector/group_policy/reader.py
+#, python-brace-format
+msgid "not every user of the domain may use the certificate templates that fit: {templates}. The settings file on this PC can name one, in [defaults {connector}]"
+msgstr "uygun sertifika şablonları etki alanındaki bütün kullanıcılara açık değil: {templates}. Biri, bu bilgisayardaki ayar dosyasında [defaults {connector}] bölümünde belirtilebilir"
 
 #: src/pardus_connector/group_policy/reader.py
 #, python-brace-format

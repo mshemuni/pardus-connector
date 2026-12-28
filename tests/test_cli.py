@@ -1133,6 +1133,10 @@ def test_the_settings_can_still_be_typed_in(cli, client, forest, tmp_path):
     forest(listed(templates=()))  # none that fits
     result = cli(*CREATE_FROM_CA, typed=typed)
     assert result.code == 0 and "lists no CA that fits" in result.err
+    forest(Authority("ca1.example.org", "Example CA", templates=(Template("Others", "", (Obstacle.NOT_ALLOWED,)),)))
+    result = cli(*CREATE_FROM_CA, typed=typed)
+    assert result.code == 0 and "isn't allowed to use any certificate template that fits: Others." in result.err
+    assert client.sent.pop().settings["template"] == "Mine"
     result = cli(*CREATE_FROM_CA)
     assert result.code == 1 and "ca_host: required" in result.err and len(client.sent) == 2  # the daemon says what is missing
 

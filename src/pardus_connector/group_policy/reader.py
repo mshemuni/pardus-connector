@@ -131,7 +131,7 @@ class _Reader:
         roots = self._roots(networks, configuration, [root for _, found in registry for root in found.roots])
         directory = None
         if any(each.settings.method is EapMethod.TLS for each in networks):
-            directory = read_directory(self.controller, self.cache, self.run)
+            directory = read_directory(self.controller, self.cache, self.run, lambda: scope.identity)
         return PolicyReport(
             self.controller, scope.computer, scope.site,
             tuple(dataclasses.replace(each, profiles=self._profiles(each, roots, directory)) for each in networks),
@@ -280,6 +280,11 @@ class _Reader:
             message = N_("more than one fits: {options}. The settings file on this PC can name one, in [defaults {connector}]")
             values = {"options": ", ".join(choice.options), "connector": profile.connector}
             problems.append(Problem(choice.open, message, values))
+        elif choice.refused:
+            message = N_("this PC may not use the certificate templates that fit: {templates}. An administrator of the CA can provide one for it, or the settings file on this PC can name another one, in [defaults {connector}]")
+            if profile.scope is Scope.USER:
+                message = N_("not every user of the domain may use the certificate templates that fit: {templates}. The settings file on this PC can name one, in [defaults {connector}]")
+            problems.append(Problem("template", message, {"templates": ", ".join(choice.refused), "connector": profile.connector}))
         elif missing:
             message = N_("Active Directory has nothing that fits for: {names}. The settings file on this PC can name it, in [defaults {connector}]")
             values = {"names": ", ".join(missing), "connector": profile.connector}

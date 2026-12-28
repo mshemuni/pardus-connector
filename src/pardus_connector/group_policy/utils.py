@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from pardus_connector.enrollment.utils import Checker as _Checker
-from pardus_connector.enrollment.utils import LDAP_NO_SUCH_OBJECT  # noqa: F401
+from pardus_connector.enrollment.utils import LDAP_NO_SUCH_OBJECT, WITH_PERMISSIONS  # noqa: F401
 from pardus_connector.enrollment.utils import Fixer as _Fixer
 from pardus_connector.utils import UNREADABLE_ERRORS  # noqa: F401
 
@@ -26,9 +26,6 @@ PUBLIC_KEY_SERVICES = "CN=Public Key Services,CN=Services,{configuration}"
 SITES = "CN=Sites,{configuration}"
 SYSTEM_CERTIFICATES = Path("/etc/ssl/certs/ca-certificates.crt")
 
-# ldapsearch: ask for a permission list without the part that only administrators may read (LDAP_SERVER_SD_FLAGS_OID).
-WITH_PERMISSIONS = ("-E", "!1.2.840.113556.1.4.801=::MAMCAQQ=")
-
 # In gPLink (MS-GPOL 2.2.2): the links of a place, each with its options. The last one has the highest precedence.
 LINK = re.compile(r"\[LDAP://([^;\]]+);(\d+)\]", re.IGNORECASE)
 LINK_DISABLED = 1
@@ -40,21 +37,8 @@ FUNCTIONALITY_VERSION = 2
 COMPUTER_PART_DISABLED = 2
 COMPUTER_VERSION = 0xFFFF
 
-# The right "Apply Group Policy" (MS-ADTS 5.1.3.2.1): its bit in an entry of a permission list, and its GUID there. An
-# entry without a GUID is for every such right.
-CONTROL_ACCESS = 0x100
+# The right "Apply Group Policy" (MS-ADTS 5.1.3.2.1).
 APPLY_GROUP_POLICY = "edacfd8f-ffb3-11d1-b41d-00a0c968f939"
-# The entries that are understood: allowed and denied, for everything or for one right (MS-DTYP 2.4.4.1).
-HAS_PERMISSIONS = 0x04  # in a security descriptor's control bits
-ALLOWING_ENTRIES = (0x00, 0x05)
-DENYING_ENTRIES = (0x01, 0x06)
-OTHER_ENTRIES = (0x09, 0x0A, 0x0B, 0x0C)  # with a condition
-RIGHT_ENTRIES = (0x05, 0x06, 0x0B, 0x0C)
-INHERIT_ONLY = 0x08
-HAS_RIGHT = 0x01  # what an entry for one right has: the right's GUID, and that of what inherits it
-HAS_HEIR = 0x02
-# Groups that every computer account is in, but that Active Directory doesn't list: Everyone and Authenticated Users.
-WELL_KNOWN_GROUPS = (bytes.fromhex("010100000000000100000000"), bytes.fromhex("01010000000000050b000000"))
 
 # How a PC asks a domain controller for its site (MS-ADTS 6.3.3), the kind of answer, where its names start, and
 # which of them is the PC's site.

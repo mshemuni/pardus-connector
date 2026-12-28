@@ -144,6 +144,27 @@ TEMPLATE_DNS_NAME = 0x08000000
 TEMPLATE_PRINCIPAL_NAME = 0x02000000
 CLIENT_AUTHENTICATION = ("1.3.6.1.5.5.7.3.2", "2.5.29.37.0")
 
+# Permission lists in Active Directory (pardus_connector/enrollment/permissions.py). For ldapsearch: ask for them without
+# the part that only administrators may read (LDAP_SERVER_SD_FLAGS_OID).
+WITH_PERMISSIONS = ("-E", "!1.2.840.113556.1.4.801=::MAMCAQQ=")
+# The bit for "extended" rights in an entry. Which one it is for is a GUID there, and without a GUID it is for all of
+# them. This one is "Enroll", which a certificate template asks for (MS-ADTS 5.1.3.2.1).
+CONTROL_ACCESS = 0x100
+ENROLL = "0e10c968-78fb-11d2-90d4-00c04f79dc55"
+# The entries that are understood: allowed and denied, for everything or for one right (MS-DTYP 2.4.4.1).
+HAS_PERMISSIONS = 0x04  # in a security descriptor's control bits
+ALLOWING_ENTRIES = (0x00, 0x05)
+DENYING_ENTRIES = (0x01, 0x06)
+OTHER_ENTRIES = (0x09, 0x0A, 0x0B, 0x0C)  # with a condition
+RIGHT_ENTRIES = (0x05, 0x06, 0x0B, 0x0C)
+INHERIT_ONLY = 0x08
+HAS_RIGHT = 0x01  # what an entry for one right has: the right's GUID, and that of what inherits it
+HAS_HEIR = 0x02
+# Groups that every account is in, but that Active Directory doesn't list: Everyone and Authenticated Users. And the end
+# of the SID of a domain's own group Domain Users (MS-DTYP 2.4.2.4).
+WELL_KNOWN_GROUPS = (bytes.fromhex("010100000000000100000000"), bytes.fromhex("01010000000000050b000000"))
+DOMAIN_USERS = (513).to_bytes(4, "little")
+
 # RFC 4515: the characters with a meaning in an LDAP filter, and how they are escaped.
 LDAP_FILTER_ESCAPES = str.maketrans({c: f"\\{ord(c):02x}" for c in "\\*()\0"})
 
@@ -172,6 +193,8 @@ class Obstacle(enum.StrEnum):
     NO_DNS_NAME = "no-dns-name"  # the CA doesn't put the computer account's DNS name into the certificate
     NO_PRINCIPAL_NAME = "no-principal-name"  # nor the user's
     NEEDS_SIGNATURE = "needs-signature"  # of somebody else, such as an enrollment agent
+    NOT_ALLOWED = "not-allowed"  # its permissions don't let this machine request one
+    NOT_FOR_EVERYONE = "not-for-everyone"  # nor every user of the domain
     UNKNOWN = "unknown"  # the CA offers it, but Active Directory has no such template
 
 

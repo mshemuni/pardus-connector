@@ -76,6 +76,12 @@ def test_the_daemon_starts_at_boot_and_when_it_is_called():
     assert (activation["Name"], activation["SystemdService"]) == (utils.BUS_NAME, "pardus-connector.service")
 
 
+def test_the_daemon_starts_before_networkmanager_and_stops_before_the_system_bus():
+    unit = read_unit("pardus-connector.service")["Unit"]
+    assert unit["Before"] == "NetworkManager.service"  # so it sees the first login at boot (Q58)
+    assert unit["After"] == "dbus.service"  # at a shutdown, the order is the other way round (#156)
+
+
 def test_the_daemon_may_write_where_it_keeps_its_files():
     service = read_unit("pardus-connector.service")["Service"]
     writable = [Path("/etc") / service["ConfigurationDirectory"], Path("/var/lib") / service["StateDirectory"]]

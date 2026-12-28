@@ -793,6 +793,73 @@ def test_the_worker_runs_when_woken_and_survives_an_error(caplog):
     assert "RuntimeError: unexpected" in caplog.text
 
 
+def run_worker(settle, held=lambda: None):
+    """A worker that runs ``settle``, and a function that waits for the end of its next run."""
+    ran = threading.Semaphore(0)
+
+    def counted():
+        try:
+            return settle()
+        finally:
+            ran.release()
+
+    worker = Worker(counted, held)
+    worker.start()
+    return worker, lambda seconds=5: ran.acquire(timeout=seconds)
+
+
+def test_networkmanager_is_stopped_while_the_worker_runs(caplog):
+    """#156: a plain line, and no traceback."""
+    runs = []
+
+    def settle():
+        runs.append(1)
+        if len(runs) == 1:
+            raise CommandFailed(command="nmcli connection show", status=8, output="Error: NetworkManager is not running.")
+
+    worker, ran = run_worker(settle)
+    worker.wake()
+    assert ran()
+    worker.wake()  # it is back
+    assert ran()
+    (record,) = [record for record in caplog.records if "can't put the right connections into use" in record.message]
+    assert "NetworkManager is not running" in record.message and record.exc_info is None
+
+
+def test_nothing_is_switched_while_the_pc_shuts_down():
+    """#156: everybody is logged out then, but NetworkManager stops first."""
+    held = threading.Event()
+    worker, ran = run_worker(lambda: None, held.set)
+    worker.hold(True)
+    assert held.wait(5)  # nothing was going on, so the shutdown doesn't wait
+    worker.wake()
+    assert not ran(0.1)
+    worker.hold(False)  # the shutdown was called off
+    assert ran() and not ran(0.1)
+    worker.wake()
+    assert ran()
+
+
+def test_a_run_that_has_begun_ends_before_the_pc_shuts_down():
+    """#156: NetworkManager would be gone in the middle of it."""
+    began, go_on, events = threading.Event(), threading.Event(), []
+    held = threading.Event()
+
+    def settle():
+        began.set()
+        assert go_on.wait(5)
+        events.append("ran")
+
+    worker = Worker(settle, lambda: (events.append("held"), held.set()))
+    worker.start()
+    worker.wake()
+    assert began.wait(5)
+    worker.hold(True)
+    assert not held.wait(0.1)
+    go_on.set()
+    assert held.wait(5) and events == ["ran", "held"]
+
+
 # --- who is at the screen ----------------------------------------------------------------------------------------------------------------
 
 

@@ -27,6 +27,8 @@
   are written through ``nmcli connection edit`` on standard input (Q38). They
   never appear in ``nmcli`` arguments, which every local user can read. The
   editor doesn't report every problem, so pardus-connector reads the secrets back.
+- A profile made from somebody's login to the PC is only in memory, in ``/run``: their
+  password never reaches the disk, and a shutdown can't leave it there (#156).
 - When a changed profile fails to connect, the previous settings are put
   back, then the error is logged and raised (Q39).
 
@@ -256,7 +258,7 @@ class NetworkManager(Backend):
         was_in_use = current is not None and self._active_device(uid) is not None
 
         if current is None:
-            self._add(target, uid, name, properties)
+            self._add(target, uid, name, properties, in_memory=settings.person is not None)
             if owner.policy and target.kind is TargetKind.WIRED:
                 self._carry_over(target, uid)
             self._set_secrets(uid, {key: value for key, value in secrets.items() if value})
@@ -272,16 +274,16 @@ class NetworkManager(Backend):
                 log.debug("profile %s for %s is up to date", name, target)
                 return False
             if settings.person is None:  # what is from a login to the PC is gone when they log out (Q86)
-                backup(*self._files(uid))
+                self._back_up(uid)
             if renamed:
-                self._nmcli("connection", "modify", "uuid", uid, utils.CONNECTION_NAME, name)
+                self._modify(uid, utils.CONNECTION_NAME, name)
                 log.info("renamed profile %s for %s to %s", old_name, target, name)
                 if not changed and not changed_secrets:
                     return True  # the connection itself is as it was, so it stays up
             self._logins.forget(uid)  # the last result was with other settings
             try:
                 if changed:
-                    self._nmcli("connection", "modify", "uuid", uid, *_pairs(properties))
+                    self._modify(uid, *_pairs(properties))
                 self._set_secrets(uid, changed_secrets)
             except PardusConnectorError as error:
                 log.error("could not change profile %s for %s: %s", name, target, error)
@@ -307,7 +309,7 @@ class NetworkManager(Backend):
         if uid not in self._uuids():
             return False
         if back_up:
-            backup(*self._files(uid))
+            self._back_up(uid)
         self._nmcli("connection", "delete", "uuid", uid)
         self._logins.forget(uid)
         log.info("deleted profile %s for %s", name, target)
@@ -334,8 +336,8 @@ class NetworkManager(Backend):
             changes[utils.CONNECTION_NAME] = name
         if not changes:
             return False
-        backup(*self._files(uid))
-        self._nmcli("connection", "modify", "uuid", uid, *_pairs(changes))
+        self._back_up(uid)
+        self._modify(uid, *_pairs(changes))
         log.info("updated the names in profile %s for %s", name, target)
         return True
 
@@ -359,8 +361,8 @@ class NetworkManager(Backend):
             wanted[utils.TIME_LIMIT] = str(_time_limit(target, owner))  # an earlier version set another one
         changes = {key: value for key, value in wanted.items() if current.get(key, "") != value}
         if changes:
-            backup(*self._files(uid))
-            self._nmcli("connection", "modify", "uuid", uid, *_pairs(changes))
+            self._back_up(uid)
+            self._modify(uid, *_pairs(changes))
         is_news = utils.AUTOCONNECT in changes
         if aside and self._active_device(uid) is not None:
             self._nmcli("connection", "down", "uuid", uid)
@@ -527,13 +529,13 @@ class NetworkManager(Backend):
         }
         return properties, secrets
 
-    def _add(self, target: Target, uid: str, name: str, properties: dict[str, str]) -> None:
+    def _add(self, target: Target, uid: str, name: str, properties: dict[str, str], in_memory: bool) -> None:
         if target.kind is TargetKind.WIRED:
             kind = ["type", "ethernet", "ifname", target.name]
         else:
             kind = ["type", "wifi", "ifname", "*"]
         self._nmcli(
-            "connection", "add", *kind, "con-name", name, "connection.uuid", uid,
+            "connection", "add", *(("save", "no") if in_memory else ()), *kind, "con-name", name, "connection.uuid", uid,
             "ipv4.method", "auto", "ipv6.method", "auto",  # automatic IP settings, only when created (1.7)
             *_pairs(properties),
         )  # fmt: skip
@@ -557,11 +559,21 @@ class NetworkManager(Backend):
         if not changes:
             return
         try:
-            self._nmcli("connection", "modify", "uuid", uid, *_pairs(changes))
+            self._modify(uid, *_pairs(changes))
         except CommandFailed:
             self._nmcli("connection", "delete", "uuid", uid)  # without its address, the PC would be off the network
             raise
         log.info("the new connection for %s has the IP settings of %s", target, old.get(utils.CONNECTION_NAME, source))
+
+    def _modify(self, uid: str, *changes: str) -> None:
+        """Change a profile's properties. NetworkManager would write one that is only in memory to the disk, unless told not to."""
+        temporary = ("--temporary",) if self._is_in_memory(uid) else ()
+        self._nmcli("connection", "modify", *temporary, "uuid", uid, *changes)
+
+    def _back_up(self, uid: str) -> None:
+        """Back up a profile's file, but not one that is only in memory: the backup would keep somebody's password (Q86)."""
+        if not self._is_in_memory(uid):
+            backup(*self._files(uid))
 
     def _set_secrets(self, uid: str, secrets: dict[str, str]) -> None:
         """Store secrets through nmcli's editor on standard input, never as arguments (Q38).
@@ -571,14 +583,14 @@ class NetworkManager(Backend):
         empty = [key for key, value in secrets.items() if not value]
         given = {key: value for key, value in secrets.items() if value}
         if empty:
-            self._nmcli("connection", "modify", "uuid", uid, *[item for key in empty for item in (key, "")])
+            self._modify(uid, *[item for key in empty for item in (key, "")])
         if not given:
             return
         for key, value in given.items():
             _check_secret(key, value)
         script = "nmcli save-confirmation no\n"
         script += "".join(f"set {key} {value}\n" for key, value in given.items())
-        script += "save persistent\nquit\n"
+        script += f"save {'temporary' if self._is_in_memory(uid) else 'persistent'}\nquit\n"
         result = self._run(["connection", "edit", "uuid", uid], script)
         # The editor exits with 0 after a refused command, and echoes every command, secrets included.
         lines = [*result.stdout.splitlines(), *result.stderr.splitlines()]
@@ -612,7 +624,7 @@ class NetworkManager(Backend):
             old = {key: _normalize(key, previous.get(key, "")) for key in properties}
             if utils.RAW_PASSWORD_FLAGS in old and not previous.get(utils.RAW_PASSWORD):
                 old[utils.RAW_PASSWORD_FLAGS] = utils.FLAG_NOT_NEEDED  # the only way to clear the new one
-            self._nmcli("connection", "modify", "uuid", uid, *_pairs(old))
+            self._modify(uid, *_pairs(old))
             old_secrets = {key: previous.get(key, "") for key in secrets}
             self._set_secrets(uid, {key: value for key, value in old_secrets.items() if value != secrets[key]})
         except (PardusConnectorError, ValueError) as error:
@@ -655,12 +667,16 @@ class NetworkManager(Backend):
         return [_properties(each) for each in output.split("\n\n") if each.strip()]
 
     def _files(self, uid: str) -> list[Path]:
-        """The file NetworkManager keeps the profile in, to back it up."""
+        """The file NetworkManager keeps the profile in."""
         for line in self._nmcli("--terse", "--fields", "UUID,FILENAME", "connection", "show").stdout.splitlines():
             fields = _split(line)
             if len(fields) == 2 and fields[0] == uid and fields[1]:
                 return [Path(fields[1])]
         return []
+
+    def _is_in_memory(self, uid: str) -> bool:
+        """Whether NetworkManager keeps the profile only in memory, as one made from a login to the PC (#156)."""
+        return any(file.is_relative_to(utils.IN_MEMORY) for file in self._files(uid))
 
     def _devices(self) -> list[list[str]]:
         output = self._nmcli("--terse", "--fields", "DEVICE,TYPE,STATE,CONNECTION", "device").stdout

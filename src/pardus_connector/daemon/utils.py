@@ -91,6 +91,8 @@ POLKIT = ("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority",
 LOGIND = "org.freedesktop.login1"
 LOGIND_MANAGER = ("/org/freedesktop/login1", "org.freedesktop.login1.Manager")
 LOGIND_SESSION = "org.freedesktop.login1.Session"
+# What the daemon asks logind for (#156): what waits, for whom, why, and that it only waits. `systemd-inhibit --list` shows it.
+SHUTDOWN_DELAY = ("shutdown", "pardus-connector", "pardus-connector finishes changing connections", "delay")
 # systemd's time and date service, whose name on the bus is its interface's, and how long to wait for it, in seconds.
 TIMEDATE = ("/org/freedesktop/timedate1", "org.freedesktop.timedate1")
 TIMEDATE_TIMEOUT = 10

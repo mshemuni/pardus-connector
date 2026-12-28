@@ -38,7 +38,8 @@ A Wi-Fi profile has ``wifi = <SSID>`` instead of ``wired``. A user profile has
 - **Logins to the PC (#113, #116):** a connector with ``from_login`` has no
   settings to connect with until somebody logs in. ``apply`` with their
   ``Login``, which has their password or their certificate, makes the backend's
-  profile, and ``forget_login`` deletes it when they log out. It is never backed up.
+  profile, and ``forget_login`` deletes it when they log out. It is never backed up,
+  and never on the disk (#156).
   Its file is marked, for the PAM hook, and for when the connector's package is gone.
 - **Group Policy (#129):** a profile that the daemon made from a policy names it, as
   ``policy = <its name>``. ``optional = yes`` says that its cable also works where

@@ -59,7 +59,7 @@ def main() -> int:
     switcher = Switcher(profiles, backend, Screen(logind.sessions), server.announce)
     profiles.connects = switcher.connects
     # The worker first runs once NetworkManager is there: the watcher sees that, and every change after it.
-    worker = Worker(lambda: service.settle())
+    worker = Worker(lambda: service.settle(), held=logind.let_shut_down)
     service = Service(
         profiles, Access(Polkit(connection)), switcher, worker.wake, announce=server.announce_change,
         clock_is_set=lambda: is_set_from_network(connection),
@@ -71,7 +71,7 @@ def main() -> int:
         follower.wake()
 
     LoginWatcher(logins, changed=network_changed, status_changed=server.announce_change).start(connection)
-    logind.start(worker.wake)
+    logind.start(worker.wake, worker.hold)
     watches = [  # noqa: F841 - they end when nothing refers to them
         watch_file(root_utils.SAMBA_SECRETS, worker.wake),
         watch_file(enrollment_utils.KEYTAB, follower.hurry),  # the PC has joined a domain, or left it

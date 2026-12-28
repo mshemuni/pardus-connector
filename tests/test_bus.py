@@ -5,6 +5,7 @@ import io
 import logging
 import os
 import pwd
+import select
 import threading
 import time
 from pathlib import Path
@@ -696,6 +697,10 @@ def test_wpa_supplicants_word_on_a_login(connect):
 LOGIND_XML = """
 <node><interface name="org.freedesktop.login1.Manager">
   <method name="ListSessions"><arg type="a(susso)" direction="out"/></method>
+  <method name="Inhibit">
+    <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
+    <arg type="h" direction="out"/>
+  </method>
 </interface></node>
 """
 SESSION_XML = """
@@ -705,17 +710,25 @@ SESSION_XML = """
 """
 
 
-def test_logind(connect):
+def test_logind(connect, caplog):
     """The answers are what systemd 257 gave on Pardus 25."""
-    changes, server = [], connect()
+    changes, shutdowns, waiting, server = [], [], [], connect()
     logind = Logind(connect())
-    logind.start(lambda: changes.append(1))
+    logind.start(lambda: changes.append(1), shutdowns.append)
     with pytest.raises(OSError):
         logind.sessions()
+    wait_for(lambda: "a shutdown won't wait" in caplog.text)  # the PC has no logind
 
     paths = {"10": "/org/freedesktop/login1/session/_310", "gone": "/org/freedesktop/login1/session/gone"}
 
-    def listed(_connection, _sender, _path, _interface, _method, _parameters, invocation):
+    def listed(_connection, _sender, _path, _interface, method, parameters, invocation):
+        if method == "Inhibit":
+            assert parameters.unpack()[::3] == ("shutdown", "delay")  # "block" would forbid it
+            mine, theirs = os.pipe()
+            waiting.append(mine)
+            files = Gio.UnixFDList.new_from_array([theirs])  # logind closes its own copy, as this does
+            invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (0,)), files)
+            return
         rows = [(name, 1001, "alice", "seat0", path) for name, path in paths.items()]
         invocation.return_value(GLib.Variant("(a(susso))", (rows,)))
 
@@ -737,7 +750,39 @@ def test_logind(connect):
 
     server.emit_signal(None, "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "SessionNew",
                        GLib.Variant("(so)", ("10", paths["10"])))  # fmt: skip
-    wait_for(lambda: changes)
+    wait_for(lambda: len(changes) == 1)
+
+    def properties_changed(path, interface, **values):
+        server.emit_signal(None, path, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                           GLib.Variant("(sa{sv}as)", (interface, values, [])))  # fmt: skip
+
+    # A restart of Pardus 25 announces itself like this, 14 ms after a change that is no session's (#156).
+    properties_changed("/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+                       ScheduledShutdown=GLib.Variant("(st)", ("", 2**64 - 1)))  # fmt: skip
+    for begins in (True, False):  # it is called off
+        server.emit_signal(None, "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForShutdown",
+                           GLib.Variant("(b)", (begins,)))  # fmt: skip
+    wait_for(lambda: len(shutdowns) == 2)
+    assert shutdowns == [True, False] and len(changes) == 1
+    properties_changed(paths["10"], "org.freedesktop.login1.Session", Active=GLib.Variant("b", False))
+    wait_for(lambda: len(changes) == 2)
+
+    def waits(number):
+        """Whether logind would still wait: somebody has the other end of the pipe open."""
+        return not select.select(waiting[number : number + 1], [], [], 0)[0]
+
+    # It was called off, so it asked again to wait at the next one, and this time there was a logind.
+    wait_for(lambda: logind._delays)
+    assert len(waiting) == 1 and waits(0)
+    logind.let_shut_down()
+    wait_for(lambda: not waits(0))
+    logind.let_shut_down()  # as the daemon does each time it is held
+    logind.start(lambda: None, lambda _begins: None)
+    wait_for(lambda: logind._delays)
+    assert len(waiting) == 2 and waits(1)
+    logind.let_shut_down()
+    for each in waiting:
+        os.close(each)
 
 
 TIMEDATE_XML = """

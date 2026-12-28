@@ -49,6 +49,17 @@ class Texts:
         """``connected``, for example. ``None`` is a status that isn't known."""
         return self.text(status.state) if status is not None else self.text(N_("unknown"))
 
+    def standing(self, info: ProfileInfo) -> str:
+        """A profile's state, and what else sets it apart: that its file can't be read, or that a Group Policy is behind it (#129)."""
+        state = self.state(info.status)
+        if info.broken:
+            return self.text(N_("{state} (broken file)"), state=state)
+        if info.set_aside:
+            return self.text(N_("{state} (set aside by the policy {policy})"), state=state, policy=info.set_aside)
+        if info.policy:
+            return self.text(N_("{state} (from the policy {policy})"), state=state, policy=info.policy)
+        return state
+
     def reason(self, status: Status | None) -> str:
         """Why the status is as it is. Empty if there is nothing to say."""
         return translate_reason(status.reason, self.language) if status is not None and status.reason else ""

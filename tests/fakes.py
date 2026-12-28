@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 from pardus_connector.backends import Backend, State, Status
+from pardus_connector.backends.utils import LOGIN_REFUSED, NO_LOGIN
 from pardus_connector.connectors import Connector, EapSettings, Field, FieldKind, Login, Scope
-from pardus_connector.errors import AuthenticationFailed, AuthenticationTimeout, CommandFailed
+from pardus_connector.errors import AuthenticationFailed, AuthenticationTimeout, CommandFailed, PardusConnectorError
 
 
 class Dummy(Connector):
@@ -97,11 +98,15 @@ class FakeBackend(Backend):
         self.backed_up = []  # the passwords that a backup has
         self.around = []  # what networks() says
         self.checked_files = None  # what checks_private_files() says (#83)
+        self.sockets = {}  # what cables() says
+        self.aside = set()  # (target, owner) of the profiles that are kept from being used (#129)
+        self.without_login = set()  # targets where nothing asks for 802.1X: only an optional profile works there
 
-    def apply(self, target, owner, settings, connect=True):
+    def apply(self, target, owner, settings, connect=True, aside=False):
         self.calls.append(("apply", target, owner))
         key = (target, owner)
         old = self.profiles.get(key)
+        (self.aside.add if aside else self.aside.discard)(key)
         if old == settings:
             return False
         if old is not None and settings.person is None:
@@ -111,7 +116,7 @@ class FakeBackend(Backend):
         if connect:
             try:
                 self.connect(target, owner)
-            except (AuthenticationFailed, CommandFailed):
+            except PardusConnectorError:
                 if old is not None:
                     self.profiles[key] = old
                     if was_in_use:
@@ -131,10 +136,16 @@ class FakeBackend(Backend):
         self.logins.append((target, owner))
         self.refused_again.discard(target)
         error = self.errors.get((target, owner))
+        if error is None and target in self.without_login and not self.profiles[target, owner].optional:
+            error = AuthenticationTimeout(interface=target.name, seconds=75)
         if error is None and getattr(self.profiles[target, owner], "client_cert", None) in self.refused_files:
             error = AuthenticationFailed(interface=target.name, reason="rejected")
         if error is None and self.fail:
             error = AuthenticationFailed(interface=target.name, reason="rejected")
+        if isinstance(error, AuthenticationFailed) and target in self.without_login and self.profiles[target, owner].optional:
+            self.in_use[target] = owner
+            self.refused_again.add(target)
+            return True  # the port is open for everyone
         if error is not None:
             self.in_use.pop(target, None)
             self.failures[target, owner] = error
@@ -154,6 +165,19 @@ class FakeBackend(Backend):
         if self.in_use.get(target) == owner:
             del self.in_use[target]
 
+    def set_aside(self, target, owner, aside):
+        self.calls.append(("set_aside", target, owner, aside))
+        key = (target, owner)
+        if key not in self.profiles or ((key in self.aside) is aside and not (aside and self.in_use.get(target) == owner)):
+            return False
+        (self.aside.add if aside else self.aside.discard)(key)
+        if aside and self.in_use.get(target) == owner:
+            del self.in_use[target]
+        return True
+
+    def cables(self):
+        return self.sockets
+
     def can_connect(self, target):
         return target not in self.away | self.busy
 
@@ -163,13 +187,16 @@ class FakeBackend(Backend):
             self.backed_up.append(self.profiles[target, owner].password) if back_up else None
         if self.in_use.get(target) == owner:
             del self.in_use[target]
+        self.aside.discard((target, owner))
         return self.profiles.pop((target, owner), None) is not None
 
     def status(self, target, owner):
         if (target, owner) not in self.profiles:
             return Status(State.NOT_CONFIGURED)
         if self.in_use.get(target) == owner:
-            return Status(State.CONNECTED, refused=target in self.refused_again)
+            refused = target in self.refused_again
+            reason = "" if target not in self.without_login else LOGIN_REFUSED if refused else NO_LOGIN
+            return Status(State.CONNECTED, reason, refused)
         failure = self.failures.get((target, owner))
         if failure is not None:
             state = State.CONNECTING if self.retries else State.FAILED

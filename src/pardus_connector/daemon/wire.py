@@ -21,7 +21,7 @@ from pardus_connector.backends.utils import State, TargetKind
 from pardus_connector.connectors import Connector, Field, Problem
 from pardus_connector.connectors.utils import EapMethod, FieldKind, Scope
 from pardus_connector.daemon import utils
-from pardus_connector.daemon.utils import ERROR_PREFIX, Checker
+from pardus_connector.daemon.utils import ERROR_PREFIX, Action, Checker
 from pardus_connector.enrollment.authorities import Authority, CaCertificate, Directory, Template
 from pardus_connector.enrollment.dns_name import DnsName
 from pardus_connector.enrollment.utils import Obstacle, Outcome, Trouble
@@ -137,6 +137,8 @@ class ProfileInfo:
     user: str | None = None
     connector: str | None = None
     status: Status | None = None
+    policy: str = ""  # the Group Policy that it is from (#129). Nobody can change or delete it on the PC
+    set_aside: str = ""  # the Group Policy that is used instead of it (Q109)
 
     @property
     def is_refused(self) -> bool:
@@ -167,6 +169,10 @@ def _pack_whom(profile: Profile) -> Plain:
     }
     if profile.user is not None:
         plain["user"] = profile.user
+    if profile.policy is not None:
+        plain["policy"] = profile.policy
+    if profile.optional:
+        plain["optional"] = "yes"
     return plain
 
 
@@ -176,7 +182,10 @@ def pack_info(info: ProfileInfo) -> Plain:
         plain[info.target.kind.value] = info.target.name
     if info.status is not None:
         plain |= {"state": info.status.state.value, "reason": info.status.reason, "refused": info.status.refused}
-    optional = {"scope": info.scope, "user": info.user, "connector": info.connector}
+    optional = {
+        "scope": info.scope, "user": info.user, "connector": info.connector, "policy": info.policy or None,
+        "set_aside": info.set_aside or None,
+    }  # fmt: skip
     return plain | {key: str(value) for key, value in optional.items() if value is not None}
 
 
@@ -191,6 +200,8 @@ def unpack_info(plain: Plain) -> ProfileInfo:
         user=plain.get("user"),
         connector=plain.get("connector"),
         status=Status(State(plain["state"]), plain["reason"], plain["refused"]) if "state" in plain else None,
+        policy=plain.get("policy", ""),
+        set_aside=plain.get("set_aside", ""),
     )
 
 
@@ -233,11 +244,14 @@ def unpack_profile(plain: Plain) -> Profile:
         problems.append(Problem("scope", N_("must be one of: {choices}"), {"choices": choices}))
     if not texts["connector"]:
         problems.append(Problem("connector", N_("required")))
+    if texts["policy"] and texts["user"]:
+        problems.append(Problem("user", N_("a profile from a Group Policy is for the machine or for any user")))
     if problems or target is None or scope is None:
         raise InvalidProfile(problems, name=name)
     return Profile(
         name=name, target=target, scope=scope, user=texts["user"] or None,
-        connector=texts["connector"] or "", settings=settings,
+        connector=texts["connector"] or "", settings=settings, policy=texts["policy"] or None,
+        optional=texts["optional"] == "yes",
     )  # fmt: skip
 
 
@@ -401,6 +415,64 @@ def unpack_policies(plain: Plain) -> PolicyReport:
     )  # fmt: skip
 
 
+@dataclass(frozen=True)
+class PolicyChange:
+    """What following Group Policy did to one profile, or would do (#129)."""
+
+    action: Action
+    name: str  # the profile's. Empty if there is none
+    target: Target
+    scope: Scope
+    policy: str  # its name
+    problems: tuple[Problem, ...] = ()
+
+
+@dataclass(frozen=True)
+class PolicyState:
+    """How following Group Policy goes. Everyone may see it, as the list of profiles."""
+
+    follows: bool  # an administrator can switch it off in the settings file
+    read: str = ""  # when the domain last answered (ISO 8601, in UTC). Empty if it never did
+    problem: Problem | None = None  # why it hasn't since
+    changes: tuple[PolicyChange, ...] = ()
+    problems: tuple[Problem, ...] = ()  # what isn't known
+
+
+def pack_changes(changes: Iterable[PolicyChange]) -> list[Plain]:
+    return [
+        {
+            "action": each.action.value, "name": each.name, each.target.kind.value: each.target.name,
+            "scope": each.scope.value, "policy": each.policy, "problems": _pack_problems(each.problems),
+        }
+        for each in changes
+    ]  # fmt: skip
+
+
+def unpack_changes(plain: Iterable[Plain]) -> tuple[PolicyChange, ...]:
+    changes = []
+    for each in plain:
+        kind = next(kind for kind in TargetKind if kind.value in each)
+        changes.append(
+            PolicyChange(
+                Action(each["action"]), each["name"], Target(kind, each[kind.value]), Scope(each["scope"]), each["policy"],
+                _unpack_problems(each["problems"]),
+            )
+        )  # fmt: skip
+    return tuple(changes)
+
+
+def pack_policy_state(state: PolicyState) -> Plain:
+    return _known({
+        "follows": state.follows, "read": state.read, "problem": pack_problem(state.problem) if state.problem else None,
+        "changes": pack_changes(state.changes), "problems": _pack_problems(state.problems),
+    })  # fmt: skip
+
+
+def unpack_policy_state(plain: Plain) -> PolicyState:
+    problem = unpack_problem(plain["problem"]) if "problem" in plain else None
+    return PolicyState(plain["follows"], plain["read"], problem, unpack_changes(plain["changes"]), _unpack_problems(plain["problems"]))
+
+
 def _pack_policy(policy: GroupPolicy) -> Plain:
     """Without where its entry and its files are: only the daemon needs that."""
     return _known({
@@ -430,6 +502,8 @@ def _pack_network(network: PolicyNetwork) -> Plain:
         "anonymous_identity": settings.anonymous_identity,
         "problems": _pack_problems(settings.problems),
         "unused": list(settings.unused),
+        "enforced": settings.enforced,
+        "nothing": settings.nothing,
         "profiles": [
             {
                 "scope": str(each.scope),
@@ -450,7 +524,7 @@ def _unpack_network(plain: Plain) -> PolicyNetwork:
         TargetKind(plain["kind"]), plain["label"], tuple(plain["ssids"]),
         EapMethod(plain["method"]) if "method" in plain else None, tuple(Scope(each) for each in plain["logins"]),
         tuple(plain["server_names"]), tuple(plain["roots"]), plain["anonymous_identity"],
-        _unpack_problems(plain["problems"]), tuple(plain["unused"]),
+        _unpack_problems(plain["problems"]), tuple(plain["unused"]), plain["enforced"], plain["nothing"],
     )  # fmt: skip
     profiles = tuple(
         PlannedProfile(

@@ -21,6 +21,7 @@ from pardus_connector.cli.__main__ import run
 from pardus_connector.cli.agent import Agent
 from pardus_connector.cli.utils import Checker
 from pardus_connector.client import CertificateInfo, Client, Directory, ProfileInfo
+from pardus_connector.client import Action, PolicyChange, PolicyState
 from pardus_connector.connectors import Problem, Scope
 from pardus_connector.connectors.utils import EapMethod
 from pardus_connector.enrollment.authorities import Authority, CaCertificate, Template
@@ -642,7 +643,7 @@ def test_certificate_shows_the_certificates(cli, client):
 
 def test_certificate_shows_profiles_that_havent_logged_in_with_it(cli, client):
     client.enrolled = [dataclasses.replace(ENROLLED, untested=("cable",))]
-    assert "Not logged in with yet, as they weren't in use: cable" in cli("certificate").out
+    assert "Not logged in with yet: cable" in cli("certificate").out
 
 
 def test_certificate_without_any(cli, client):
@@ -1288,3 +1289,93 @@ def test_every_reason_has_its_text():
 
     assert set(policies._REASONS) == set(Reason)
     assert set(policies._METHODS) >= {EapMethod.TLS, EapMethod.PEAP}
+
+
+# --- profiles from Group Policy (#129) -----------------------------------------------------------------
+
+
+@pytest.fixture
+def followed(client):
+    """A policy's profile, and one that somebody made before it came."""
+    values = {"identity": "pc1", "password": SECRET, "check_server": False}
+    client.store.save(Profile(name="policy-eno1-pc", target=Target.wired("eno1"), scope=Scope.MACHINE, connector="dummy", settings=values, policy="Office\x1b[31m"))  # fmt: skip
+    client.store.save(Profile(name="office", target=Target.wired("eno1"), scope=Scope.MACHINE, connector="dummy", settings=values))
+    client.set_aside["office"] = "Office"
+    client.calls.clear()
+
+
+def test_a_policys_profile_and_one_that_is_set_aside(cli, client, followed):
+    lines = cli("list").out.splitlines()
+    assert "(set aside by the policy Office)" in lines[1] and r"(from the policy Office\x1b[31m)" in lines[2]
+    assert "(set aside by the policy Office)" in cli("status").out
+    assert "Set aside, because the Group Policy Office sets up this network.\n" in cli("status", "office").out
+    assert "From the Group Policy: Office" in cli("show", "policy-eno1-pc").out
+    assert "From the Group Policy: Office" in cli("check", "policy-eno1-pc").out
+
+
+def changes(*actions):
+    problem = Problem("template", "no template fits")
+    return tuple(
+        PolicyChange(action, "policy-eno1-pc" if action is not Action.UNUSABLE else "", Target.wired("eno1"), Scope.MACHINE, "Office", (problem,) * wrong)
+        for action, wrong in actions
+    )
+
+
+def test_updating_from_the_policies(cli, client):
+    client.policy = PolicyState(True, "2026-12-28T10:00:00+00:00", None, changes((Action.CREATED, 0), (Action.UNUSABLE, 2)), (Problem("site", "no site"),))
+    result = cli("policy", "update", "--controller", "dc1.example.org")
+    assert (result.code, client.followed) == (1, [("dc1.example.org", False)])
+    assert result.out.splitlines()[1:] == [
+        "Not known: no site",
+        "policy-eno1-pc: new",
+        "  Network: eno1 (cable)",
+        "  For: the machine",
+        "  Policy: Office",
+        "A profile: can't be used as it is",
+        "  Network: eno1 (cable)",
+        "  For: the machine",
+        "  Policy: Office",
+        "  Reason: no template fits",
+    ]
+    assert result.out.startswith("Group Policy was last read on 2026-12-28 ")
+
+
+def test_looking_what_would_change(cli, client):
+    client.policy = PolicyState(True, "2026-12-28T10:00:00+00:00", None, changes((Action.CHANGED, 0)))
+    result = cli("policy", "update", "--dry-run")
+    assert (result.code, client.followed) == (0, [("", True)])
+    assert result.out.splitlines()[:2] == ["Nothing was changed. This is what would be:", "policy-eno1-pc: changed"]
+
+
+def test_updating_without_a_policy(cli, client):
+    client.policy = PolicyState(True, "2026-12-28T10:00:00+00:00")
+    result = cli("policy", "update")
+    assert result.code == 0 and result.out.endswith("No policy sets up a network of this PC.\n")
+    client.policy = PolicyState(False)
+    assert cli("policy", "update").out == "An administrator switched off that networks are set up from Group Policy.\n"
+    assert cli("policy", "update", "--controller", "-x").code == 2 and len(client.followed) == 2
+
+
+def test_check_says_what_is_wrong_with_the_policies(cli, client):
+    assert "Group Policy" not in cli("check").err
+    client.policy = PolicyState(True, "", Problem("", "no answer"), changes((Action.REFUSED, 1), (Action.CREATED, 0)), (Problem("site", "no site"),))
+    assert [line for line in cli("check").err.splitlines() if "Group Policy" in line] == [
+        "Warning: Group Policy can't be read, so profiles from it stay as they are: no answer (last read: never)",
+        "Warning: not everything about Group Policy is known: no site",
+        "Warning: the Group Policy Office can't be used for eno1 (cable), the machine: no template fits",
+    ]
+    client.policy = dataclasses.replace(client.policy, follows=False)
+    assert "Group Policy" not in cli("check").err
+
+
+def test_an_enforced_cable_policy_is_shown(cli, client, report):
+    (cable, *_) = report.networks
+    cable = dataclasses.replace(cable, settings=dataclasses.replace(cable.settings, enforced=True))
+    client.report = dataclasses.replace(report, networks=(cable,))
+    assert "  Where the switch doesn't ask for a login, the cable doesn't work\n" in cli("policy").out
+
+
+def test_every_action_has_its_text():
+    from pardus_connector.frontends import policies
+
+    assert set(policies._ACTIONS) == set(Action)

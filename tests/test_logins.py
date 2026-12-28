@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from pardus_connector.backends import logins as logins_module
-from pardus_connector.backends import utils
+from pardus_connector.backends import supplicant, utils
 from pardus_connector.backends.logins import Logins, LoginWatcher
 
 NM = "org.freedesktop.NetworkManager"
@@ -88,7 +88,7 @@ def logins():
 
 @pytest.fixture
 def journal():
-    return SimpleNamespace(text="", since=None, until=None)
+    return SimpleNamespace(text="", since=None, until=None, logged_in=True)
 
 
 @pytest.fixture
@@ -97,7 +97,7 @@ def watcher(logins, clock, journal):
         journal.since, journal.until = since, until
         return journal.text
 
-    return LoginWatcher(logins, supplicant_log=read, in_background=lambda work: work())
+    return LoginWatcher(logins, supplicant_log=read, in_background=lambda work: work(), logged_in=lambda _: journal.logged_in)
 
 
 @pytest.fixture
@@ -232,7 +232,7 @@ def test_a_new_network_manager_forgets_the_old_objects_but_not_the_results(nm, l
 def test_a_reason_that_comes_late_doesnt_replace_a_newer_result(logins, clock):
     """Reading the journal takes a moment. A login may work meanwhile."""
     later = []
-    watcher = LoginWatcher(logins, supplicant_log=lambda since, until: REFUSED, in_background=later.append)
+    watcher = LoginWatcher(logins, supplicant_log=lambda since, until: REFUSED, in_background=later.append, logged_in=lambda _: True)
     nm = NetworkManager(watcher, clock)
     nm.connect(OURS)
     nm.fail()
@@ -263,7 +263,7 @@ def test_unknown_objects_are_ignored(watcher, logins):
 def test_whoever_waits_for_a_change_is_told(logins, clock):
     """Only when a device comes to rest, looks for networks, or NetworkManager starts (#41)."""
     changes = []
-    watcher = LoginWatcher(logins, supplicant_log=lambda since, until: "", in_background=lambda work: work(), changed=lambda: changes.append(1))
+    watcher = LoginWatcher(logins, supplicant_log=lambda since, until: "", in_background=lambda work: work(), changed=lambda: changes.append(1), logged_in=lambda _: True)
     nm = NetworkManager(watcher, clock)
     nm.connect(OURS)
     assert changes == []
@@ -318,7 +318,7 @@ def news():
 def told(news, clock, journal):
     note = lambda: news.append(1)  # noqa: E731
     logins = Logins(note)
-    watcher = LoginWatcher(logins, supplicant_log=lambda *_: journal.text, in_background=lambda work: work(), status_changed=note)
+    watcher = LoginWatcher(logins, supplicant_log=lambda *_: journal.text, in_background=lambda work: work(), status_changed=note, logged_in=lambda _: True)
     nm = NetworkManager(watcher, clock)
     news.clear()
 
@@ -342,7 +342,7 @@ def test_every_step_of_a_login_is_news(told, journal):
 def test_the_reason_is_news_when_it_is_known(clock, journal, news):
     """Reading the journal takes a moment. Whoever asked before has a status without the reason."""
     waiting, logins, journal.text = [], Logins(lambda: news.append(logins.failure(OURS))), REFUSED
-    nm = NetworkManager(LoginWatcher(logins, lambda *_: journal.text, waiting.append), clock)
+    nm = NetworkManager(LoginWatcher(logins, lambda *_: journal.text, waiting.append, logged_in=lambda _: True), clock)
     nm.connect(OURS)
     nm.fail()
     assert news == [""]
@@ -374,3 +374,116 @@ def test_what_is_no_news(told):
     assert told.count(told.watcher.state_changed, veth, 10, 0, 0) == 0
     assert told.count(told.watcher.properties_changed, ENO1, f"{DEVICE}.Wireless", {"LastScan": 5}) == 0
     assert told.count(told.watcher.properties_changed, ENO1, DEVICE, {"Mtu": 1500}) == 0
+
+
+# --- a cable that may work without a login (Q108) -----------------------------------------------------
+
+
+def no_address(nm):
+    """Nobody let the PC in within 15 seconds, so NetworkManager went on without a login, but no address came."""
+    nm.clock.now += 15
+    nm.watcher.state_changed(ENO1, 70, 50, 0)
+    nm.clock.now += 45
+    nm.watcher.state_changed(ENO1, 120, 70, 5)
+
+
+@pytest.mark.parametrize(("text", "refused"), [(REFUSED, True), (REFUSED_BY_POLICY, True), (SERVER_DOWN, False), ("", False)])
+def test_no_address_because_of_a_refusal(nm, logins, journal, text, refused):
+    journal.text = text
+    nm.connect(OURS)
+    no_address(nm)
+    assert logins.refused(OURS) is refused
+    assert (logins.failure(OURS) is not None) is refused
+
+
+def test_no_address_because_the_server_isnt_accepted(nm, logins, journal):
+    journal.text = WRONG_SERVER
+    nm.connect(OURS)
+    no_address(nm)
+    assert logins.failure(OURS).startswith(utils.SERVER_NOT_ACCEPTED) and not logins.refused(OURS)
+
+
+def test_the_next_try_without_a_login_doesnt_hide_the_refusal(nm, logins, journal):
+    """NetworkManager goes on without a login each time, and the port stays shut."""
+    journal.text, journal.logged_in = REFUSED, False
+    nm.connect(OURS)
+    no_address(nm)
+    journal.text = ""
+    nm.connect(OURS)
+    nm.watcher.state_changed(ENO1, 70, 50, 0)
+    assert logins.refused(OURS) and logins.failure(OURS) == "the login was refused"
+    journal.logged_in = True
+    nm.succeed()
+    assert logins.failure(OURS) is None and not logins.refused_again(OURS)
+
+
+def test_the_cable_works_without_a_login(nm, logins, journal, caplog):
+    journal.text, journal.logged_in = SERVER_DOWN, False
+    nm.connect(OURS)
+    no_address(nm)
+    logins.failed(OURS, "the login was refused", refused=True)
+    nm.connect(OURS)
+    nm.succeed()  # another port, where nobody asks
+    assert logins.failure(OURS) is None and not logins.refused_again(OURS)
+    assert "works without a login" not in caplog.text
+
+
+@pytest.mark.parametrize("text", [REFUSED, REFUSED_BY_POLICY])
+def test_the_cable_works_although_the_login_was_refused(nm, logins, journal, caplog, text):
+    """Such as at the PC's start, when nobody waits for the result."""
+    journal.text, journal.logged_in = text, False
+    nm.connect(OURS)
+    woken = []
+    nm.watcher._changed = lambda: woken.append(logins.refused_again(OURS))
+    nm.succeed()
+    assert logins.refused_again(OURS) and woken[-1]  # the daemon looks again once it is known
+    assert caplog.text.count("the cable works without a login") == 1
+    nm.watcher.login_ended("eno1", refused=False)  # the switch asked again, and let the PC in
+    assert not logins.refused_again(OURS)
+
+
+def test_an_answer_about_an_earlier_login_doesnt_count(logins, clock, journal):
+    later = []
+    nm = NetworkManager(LoginWatcher(logins, lambda *_: REFUSED, later.append, logged_in=lambda _: True), clock)
+    nm.connect(OURS)
+    nm.succeed()
+    nm.connect(OURS)
+    logins.failed(OURS, "the login was refused", refused=True)
+    for work in later:
+        work()
+    assert logins.refused(OURS)
+
+
+# --- whether a cable in use has a login ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        (['{"type":"o","data":["/fi/w1/wpa_supplicant1/Interfaces/3"]}', '{"type":"s","data":"completed"}'], True),
+        (['{"type":"o","data":["/fi/w1/wpa_supplicant1/Interfaces/3"]}', '{"type":"s","data":"associated"}'], False),
+        ([None], None),  # wpa_supplicant isn't running, or doesn't have the interface
+        (['{"type":"o","data":["/x"]}', None], None),
+        (["oops"], None),
+        (['{"type":"o"}'], None),
+    ],
+)
+def test_what_wpa_supplicant_says_about_a_cable(monkeypatch, answers, expected):
+    asked = []
+
+    def run(command):
+        asked.append(command)
+        text = answers[len(asked) - 1]
+        return supplicant.Result(1, "", "Call failed") if text is None else supplicant.Result(0, text, "")
+
+    monkeypatch.setattr(supplicant, "run_command", run)
+    assert supplicant.is_logged_in("eno1") is expected
+    assert asked[0][:2] == ["busctl", "--json=short"] and asked[0][-1] == "eno1"
+
+
+def test_without_busctl_it_isnt_known(monkeypatch):
+    def run(command):
+        raise FileNotFoundError("busctl")
+
+    monkeypatch.setattr(supplicant, "run_command", run)
+    assert supplicant.is_logged_in("eno1") is None

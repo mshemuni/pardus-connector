@@ -51,7 +51,7 @@ def certificate(texts: Texts, info: CertificateInfo) -> tuple[str, list[str]]:
     if info.refused:
         lines.append(_(N_("Still using the certificate before it: {profiles}"), profiles=", ".join(info.refused)))
     if info.untested:
-        lines.append(_(N_("Not logged in with yet, as they weren't in use: {profiles}"), profiles=", ".join(info.untested)))  # fmt: skip
+        lines.append(_(N_("Not logged in with yet: {profiles}"), profiles=", ".join(info.untested)))  # fmt: skip
     return title, lines
 
 

@@ -1,7 +1,9 @@
 """Utilities of the daemon package. See CONTRIBUTING.md for the convention."""
 
 import enum
+import hashlib
 import logging
+import re
 
 from pardus_connector.utils import Checker as _Checker
 from pardus_connector.utils import Fixer as _Fixer
@@ -64,6 +66,16 @@ CERTIFICATE_MAX = 64 * 1024
 REQUEST_ID_MAX = 20
 REASON_MAX = 1000
 
+# Seconds between two looks at the policies (#129), as on Windows: 90 minutes, and up to 30 more, so that not every PC asks
+# at the same moment. When the domain didn't answer: after the first try, the second and so on, and at the earliest
+# when something about the network has changed.
+POLICY_REFRESH = 90 * 60
+POLICY_REFRESH_SPREAD = 30 * 60
+POLICY_RETRY = (30, 60, 300, 900, 1800)
+POLICY_PAUSE = 15
+# The most characters of a network's name in the name of a policy's profile.
+NAME_PART_MAX = 32
+
 # Seconds a stopping daemon waits for the change it is making.
 STOP_TIMEOUT = 5
 
@@ -95,8 +107,22 @@ CHANGED_PAUSE = 1
 # The journal's priorities, from syslog.
 JOURNAL_PRIORITIES = {logging.CRITICAL: 2, logging.ERROR: 3, logging.WARNING: 4, logging.INFO: 6, logging.DEBUG: 7}
 
+
+class Action(enum.StrEnum):
+    """What following Group Policy did to a profile, or would do (#129)."""
+
+    CREATED = "created"
+    CHANGED = "changed"
+    SAME = "same"
+    REMOVED = "removed"  # no policy sets up its network any more, or not for these people
+    ASIDE = "aside"  # somebody made it, and the policy's profile is used instead (Q109)
+    BACK = "back"  # it is used again
+    REFUSED = "refused"  # the policy's settings don't work, so what was there before is used
+    UNUSABLE = "unusable"  # the policy can't be used as it is, or not yet, so nothing was changed
+
+
 # The keys of a profile as it travels (pardus_connector/daemon/wire.py).
-WIRE_PROFILE_KEYS = {"name", "wired", "wifi", "scope", "user", "connector", "settings"}
+WIRE_PROFILE_KEYS = {"name", "wired", "wifi", "scope", "user", "connector", "policy", "optional", "settings"}
 
 # The texts of a certificate's information as it travels, and of what a user's program is to ask the CA
 # (pardus_connector/daemon/wire.py).
@@ -181,6 +207,12 @@ BUS_XML = f"""
       <arg name="controller" type="s" direction="in"/>
       <arg name="report" type="a{{sv}}" direction="out"/>
     </method>
+    <method name="GetPolicyState"><arg name="state" type="a{{sv}}" direction="out"/></method>
+    <method name="UpdatePolicies">
+      <arg name="controller" type="s" direction="in"/>
+      <arg name="only_look" type="b" direction="in"/>
+      <arg name="state" type="a{{sv}}" direction="out"/>
+    </method>
     <method name="GetDnsName"><arg name="name" type="a{{sv}}" direction="out"/></method>
     <method name="FixDnsName"><arg name="changed" type="b" direction="out"/></method>
     <method name="GetSambaPassword"><arg name="copy" type="a{{sv}}" direction="out"/></method>
@@ -203,7 +235,16 @@ BUS_XML = f"""
 
 
 class Fixer(_Fixer):
-    """Daemon-specific fixers. Empty for now."""
+    """Daemon-specific fixers."""
+
+    @staticmethod
+    def to_name_part(value: str) -> str:
+        """A network's name as a part of a profile's name, such as ``Ofis-A-1f3c9a`` for ``Ofis (A)``.
+
+        What a profile's name can't have becomes ``-``. The code at the end tells such networks apart.
+        """
+        plain = re.sub(r"[^A-Za-z0-9._-]+", "-", value)[:NAME_PART_MAX].strip("-.")
+        return plain if plain == value else f"{plain}-{hashlib.sha256(value.encode()).hexdigest()[:6]}".lstrip("-")
 
 
 class Checker(_Checker):

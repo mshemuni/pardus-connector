@@ -18,11 +18,13 @@ from pardus_connector.daemon import utils
 from pardus_connector.daemon.access import Access
 from pardus_connector.daemon.bus import Polkit, Server
 from pardus_connector.daemon.clock import is_set_from_network
+from pardus_connector.daemon.following import Follower
 from pardus_connector.daemon.journal import JournalFormatter
 from pardus_connector.daemon.screen import Logind, Screen
 from pardus_connector.daemon.service import Service
 from pardus_connector.daemon.switching import Switcher, Worker
 from pardus_connector.daemon.watch import watch_file
+from pardus_connector.enrollment import utils as enrollment_utils
 from pardus_connector.profiles import Profiles
 
 log = logging.getLogger("pardus_connector.daemon")
@@ -62,10 +64,21 @@ def main() -> int:
         profiles, Access(Polkit(connection)), switcher, worker.wake, announce=server.announce_change,
         clock_is_set=lambda: is_set_from_network(connection),
     )  # fmt: skip
-    LoginWatcher(logins, changed=worker.wake, status_changed=server.announce_change).start(connection)
+    follower = Follower(service.follow_policies)
+
+    def network_changed() -> None:
+        worker.wake()
+        follower.wake()
+
+    LoginWatcher(logins, changed=network_changed, status_changed=server.announce_change).start(connection)
     logind.start(worker.wake)
-    watch = watch_file(root_utils.SAMBA_SECRETS, worker.wake)  # noqa: F841 - it ends when nothing refers to it
+    watches = [  # noqa: F841 - they end when nothing refers to them
+        watch_file(root_utils.SAMBA_SECRETS, worker.wake),
+        watch_file(enrollment_utils.KEYTAB, follower.hurry),  # the PC has joined a domain, or left it
+        watch_file(root_utils.SETTINGS_FILE, follower.hurry),
+    ]
     worker.start()
+    follower.start()
     server.start(service)
 
     def ready(_connection, _name: str) -> None:  # type: ignore[no-untyped-def]

@@ -124,6 +124,12 @@ def not_joined(monkeypatch):
     monkeypatch.setattr(enrollment_utils, "KEYTAB", Path("/nonexistent/krb5.keytab"))
 
 
+@pytest.fixture(autouse=True)
+def no_policies_yet(monkeypatch):
+    """No test sees what the PC that it runs on knows from Group Policy."""
+    monkeypatch.setattr(utils, "POLICY_STATE_FILE", Path("/nonexistent/group-policy.json"))
+
+
 @pytest.fixture
 def pki(tmp_path):
     directory = tmp_path / "pki"

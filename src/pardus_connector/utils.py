@@ -42,6 +42,8 @@ ACL_DIRECTORY = "u::rwx,g::---,o::---,u:{uid}:--x,m::--x"
 ACL_XATTR = "system.posix_acl_access"
 # Certificates that pardus-connector requested itself, and their keys (pardus_connector/certificate_store.py).
 CERTIFICATES_DIR = Path("/var/lib/pardus-connector/certificates")
+# What Group Policy said last, and how each network does with it (pardus_connector/daemon/following.py).
+POLICY_STATE_FILE = Path("/var/lib/pardus-connector/group-policy.json")
 # Passwords for servers that issue certificates, each in a file that only root can read (pardus_connector/passwords.py).
 PASSWORDS_DIR = Path("/var/lib/pardus-connector/passwords")
 PASSWORD_SUFFIX = ".json"
@@ -102,7 +104,10 @@ DBUS_PROPERTIES = "org.freedesktop.DBus.Properties"
 # field that problems with the file itself are reported on.
 PROFILE_SECTION = "profile"
 SETTINGS_SECTION = "settings"
-PROFILE_KEYS = ("wired", "wifi", "scope", "user", "connector", LOGIN_KEY)
+# The Group Policy that a profile is from (#129), by its name, and whether its cable also works without 802.1X (Q108).
+POLICY_KEY = "policy"
+OPTIONAL_KEY = "optional"
+PROFILE_KEYS = ("wired", "wifi", "scope", "user", "connector", LOGIN_KEY, POLICY_KEY, OPTIONAL_KEY)
 PROFILE_FILE_FIELD = "file"
 
 # SETTINGS_FILE's sections and keys (pardus_connector/settings.py).
@@ -114,10 +119,13 @@ LANGUAGE_KEY = "language"
 DEFAULTS_SECTION = "defaults"
 LOCKED_SECTION = "locked"
 LOCKED_KEY = "settings"
+POLICIES_SECTION = "group_policy"  # (#129)
+FOLLOW_KEY = "follow"
 KNOWN_SETTINGS = {
     GENERAL_SECTION: {LANGUAGE_KEY},
     CONNECTIONS_SECTION: {CABLE_PREFIX_KEY},
     LOCKED_SECTION: {LOCKED_KEY},
+    POLICIES_SECTION: {FOLLOW_KEY},
 }
 
 # The names in a certificate store (pardus_connector/certificate_store.py): a request's directory starts with

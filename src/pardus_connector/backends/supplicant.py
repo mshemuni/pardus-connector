@@ -1,5 +1,6 @@
 """What wpa_supplicant logged about a login: the only record of why 802.1X failed (#29)."""
 
+import json
 import logging
 import os
 import subprocess
@@ -90,6 +91,24 @@ def follow_supplicant_log(since: float) -> Iterator[Iterable[str]]:
     finally:
         process.terminate()
         process.wait()
+
+
+def is_logged_in(device: str) -> bool | None:
+    """Whether a cable that is in use has a login. It may work without one (Q108). ``None`` if it can't be told."""
+
+    def ask(*command: str) -> object:
+        result = run_command(["busctl", "--json=short", *command])
+        return json.loads(result.stdout)["data"] if result.returncode == 0 else None
+
+    try:
+        found = ask("call", utils.SUPPLICANT, utils.SUPPLICANT_ROOT, utils.SUPPLICANT, "GetInterface", "s", device)
+        if not isinstance(found, list) or not found:
+            return None  # wpa_supplicant isn't running, or doesn't have the interface
+        state = ask("get-property", utils.SUPPLICANT, str(found[0]), utils.SUPPLICANT_INTERFACE, "State")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        log.warning("can't ask wpa_supplicant about %s: %s", device, error)
+        return None
+    return state == utils.SUPPLICANT_LOGGED_IN if isinstance(state, str) else None
 
 
 def refuses_us(reason: str | None) -> bool:

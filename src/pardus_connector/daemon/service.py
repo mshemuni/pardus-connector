@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
-from pardus_connector import machine_password
+from pardus_connector import machine_password, settings
 from pardus_connector import utils as root_utils
 from pardus_connector.backends import Network, Status
 from pardus_connector.backends import utils as backends_utils
@@ -30,10 +30,11 @@ from pardus_connector.connectors.enrolled import EnrolledCertificateSSO, Request
 from pardus_connector.connectors.utils import FieldKind, Scope
 from pardus_connector.daemon import utils
 from pardus_connector.daemon.access import Access, Caller, account_name, is_account, is_local, same_user, user_id
+from pardus_connector.daemon.following import PolicyProfiles
 from pardus_connector.daemon.switching import Switcher
 from pardus_connector.daemon.user_certificates import Enrolled, UserCertificates
 from pardus_connector.daemon.utils import Checker, Right
-from pardus_connector.daemon.wire import CertificateInfo, CertificateTask, ProfileInfo
+from pardus_connector.daemon.wire import CertificateInfo, CertificateTask, PolicyState, ProfileInfo
 from pardus_connector.enrollment.authorities import Directory, look_up
 from pardus_connector.enrollment.dns_name import DnsHostName, DnsName
 from pardus_connector.enrollment.machine import MachineCertificate
@@ -43,14 +44,20 @@ from pardus_connector.errors import (
     AccessDenied,
     AuthenticationFailed,
     CommandFailed,
+    DirectoryNotRead,
+    FromGroupPolicy,
     InvalidProfile,
     NoCertificateRequest,
+    NoControllerAnswers,
     NoDomainController,
     PardusConnectorError,
     ProfileNotFound,
+    SetAside,
+    SettingsNotRead,
 )
 from pardus_connector.files import write_file
 from pardus_connector.group_policy import reader
+from pardus_connector.group_policy.plan import Plan, make_plan
 from pardus_connector.group_policy.reader import PolicyReport
 from pardus_connector.i18n import N_
 from pardus_connector.presets import Defaults, Presets
@@ -150,6 +157,8 @@ class Service:
         self._logins_lock = threading.Lock()
         self._login_untried: set[str] = set()
         self._users = UserCertificates(profiles, switcher)  # that these people get (#116)
+        self._policies = PolicyProfiles(profiles, self._presets, switcher, self._put_to_use, dns_host_name)  # (#129)
+        self._following = threading.Lock()  # one look at the policies at a time; taken before ``_changing``
 
     # --- for everyone ------------------------------------------------------------------
 
@@ -159,7 +168,7 @@ class Service:
 
     def profiles(self, caller: Caller) -> list[ProfileInfo]:
         """Every profile, broken ones included, so that they can be found and deleted."""
-        infos = []
+        infos, stored = [], self._profiles.stored()
         for name in self._profiles.names():
             try:
                 profile, problems = self._profiles.inspect(name)
@@ -169,10 +178,10 @@ class Service:
                 infos.append(ProfileInfo(name, own=False, broken=True))
                 continue
             try:
-                status = self._profiles.status(profile)
+                status, aside = self._profiles.status(profile), self._profiles.set_aside_by(profile, stored)
             except PardusConnectorError as error:
                 log.error("can't tell the status of profile %s: %s", name, error)
-                status = None
+                status = aside = None
             infos.append(
                 ProfileInfo(
                     name=name,
@@ -183,6 +192,8 @@ class Service:
                     user=profile.user,
                     connector=profile.connector,
                     status=status,
+                    policy=profile.policy or "",
+                    set_aside=aside or "",
                 )
             )
         return infos
@@ -248,12 +259,15 @@ class Service:
         needed = self._access.right(caller, profile, *([stored] if exists else []))
         self._access.require(caller, needed)
         with self._received(profile, files) as (profile, problems):
+            if stored is None or stored.target != profile.target:  # one that is set aside meanwhile has no mistake
+                problems = [*self._covered(profile), *problems]
             problems = [*self._over_limit(caller, profile, stored), *problems]
             return self._problems(profile, problems, stored, files)[1]
 
     def save(self, caller: Caller, profile: Profile, files: Files) -> bool:
         """Store and apply a profile. Return whether anything changed."""
         profile = _with_system_name(profile)
+        self._require_own(profile.name, profile, self._stored(profile.name)[0])
 
         def right() -> Right:
             """Replacing a profile takes the right to change both the stored one and the new one."""
@@ -269,7 +283,8 @@ class Service:
             def save() -> bool:
                 stored, _ = self._stored(profile.name)
                 self._access.require_creator(caller, profile, stored)  # the stored one may have changed meanwhile
-                problems = [*self._over_limit(caller, profile, stored), *file_problems]
+                self._require_own(profile.name, stored)
+                problems = [*self._covered(profile), *self._over_limit(caller, profile, stored), *file_problems]
                 complete, problems = self._problems(received, problems, stored, files)
                 if problems:
                     raise InvalidProfile(problems, name=profile.name)
@@ -283,13 +298,20 @@ class Service:
 
         def apply() -> bool:
             profile = self._profiles.load(name)
+            self._require_in_force(profile)
             return self._put_to_use(profile, lambda: self._profiles.apply(profile))
 
         return self._change(caller, f"apply profile {name!r}", right, apply)
 
     def delete(self, caller: Caller, name: str) -> bool:
+        self._require_own(name, self._stored(name)[0])
         right = lambda: self._access.right(caller, self._profiles.inspect(name)[0])  # noqa: E731
-        return self._change(caller, f"delete profile {name!r}", right, lambda: self._profiles.delete(name))
+
+        def delete() -> bool:
+            self._require_own(name, self._stored(name)[0])
+            return self._profiles.delete(name)
+
+        return self._change(caller, f"delete profile {name!r}", right, delete)
 
     def connect(self, caller: Caller, name: str) -> bool:
         """Try to connect with a profile now. Return ``False`` if its network isn't there.
@@ -306,7 +328,26 @@ class Service:
             caller, f"connect with profile {name!r}", right, lambda: self._connect(self._profiles.load(name))
         )
 
+    @staticmethod
+    def _require_own(name: str, *profiles: Profile | None) -> None:
+        """A profile from a Group Policy isn't changed on the PC: the next look at the policies would undo it."""
+        for profile in profiles:
+            if profile is not None and profile.policy is not None:
+                raise FromGroupPolicy(name=name, policy=profile.policy)
+
+    def _require_in_force(self, profile: Profile) -> None:
+        policy = self._profiles.set_aside_by(profile)
+        if policy is not None:
+            raise SetAside(name=profile.name, policy=policy)
+
+    def _covered(self, profile: Profile) -> list[Problem]:
+        """A problem if a Group Policy sets up the network that somebody makes a profile for (Q109)."""
+        policy = self._profiles.set_aside_by(profile)
+        message = N_("the Group Policy {policy} sets up this network, so no other profile would be used for it")
+        return [Problem("target", message, {"policy": policy})] if policy is not None else []
+
     def _connect(self, profile: Profile) -> bool:
+        self._require_in_force(profile)
         if self._profiles.uses_login(profile) and self._profiles.stored_login(profile) is None:
             raise self._profiles.waiting_for_login(profile)()
         return self._switcher.connect(profile)
@@ -400,8 +441,11 @@ class Service:
         renewed, errors = False, []
         for enrolled in self._enrolled():
             certificate = enrolled.certificate
+            if due and not self._policies.may_renew(enrolled.profiles):
+                log.info("the certificate from %s isn't renewed, because a Group Policy says that PCs don't request any by themselves", certificate.source.name)  # fmt: skip
+                continue
             try:
-                if certificate.renew(enrolled.share if due else None):
+                if self._policies.renew(certificate, enrolled.profiles, enrolled.share if due else None):
                     renewed = True
                     log.info("%s: got a new certificate from %s", caller, certificate.source.name)
             except PardusConnectorError as error:
@@ -417,7 +461,11 @@ class Service:
                 continue
             for name in enrolled.profiles:
                 try:
-                    self._use(caller, name, certificate)
+                    if self._policies.is_waiting(name):
+                        what = f"use the Group Policy's profile {name!r}"
+                        self._change(caller, what, lambda: Right.ALL, lambda name=name: self._policies.finish(name), Right.ALL)
+                    else:
+                        self._use(caller, name, certificate)
                 except ProfileNotFound:
                     continue  # deleted meanwhile
                 except PardusConnectorError as error:
@@ -491,6 +539,72 @@ class Service:
         """
         self._access.require(caller, Right.ALL)
         log.info("%s: look up what Group Policy says about 802.1X", caller)
+        return self._look_up_policies(controller, self._default_values)
+
+    # --- following it (#129) --------------------------------------------------------------------------
+
+    def policy_state(self, caller: Caller) -> PolicyState:
+        """What following Group Policy did last."""
+        return self._policies.state(settings.read()[0].follow_policies)
+
+    def update_policies(self, caller: Caller, controller: str, only_look: bool) -> PolicyState:
+        """Read the policies now, and make the profiles what they say, also with settings that a network refused before.
+
+        With ``only_look``, nothing changes, and the answer has what would.
+        """
+        self._access.require(caller, Right.ALL)
+        log.info("%s: %s the profiles from Group Policy", caller, "look what would change about" if only_look else "update")
+        return self._follow(controller, asked=True, only_look=only_look)
+
+    def follow_policies(self) -> bool:
+        """The regular look at the policies. Return whether the domain has answered, or doesn't have to. Never raises."""
+        try:
+            self._follow()
+        except PardusConnectorError as error:
+            with self._changing:
+                is_news = self._policies.failed(error)
+            if is_news:
+                log.warning("Group Policy can't be read now, so the profiles stay as they are: %s", error)
+            return False
+        return True
+
+    def _follow(self, controller: str = "", asked: bool = False, only_look: bool = False) -> PolicyState:
+        with self._following:
+            current, _ = settings.read()
+            if current.problem is not None:  # it may say that no policy is followed
+                raise SettingsNotRead(path=str(root_utils.SETTINGS_FILE), reason=current.problem.message())
+            plan, answered, requests = Plan(), "", True
+            if current.follow_policies:
+                report = self._ask_for_policies(controller)
+                plan, answered = make_plan(report, self._profiles.connectors, self._presets.get), report.controller
+                requests = report.enrollment is not False
+            if only_look:
+                with self._changing:
+                    changes = tuple(self._policies.preview(plan))
+                state = self._policies.state(current.follow_policies)
+                return dataclasses.replace(state, problem=None, changes=changes, problems=plan.problems)
+            before = self._policies.state(current.follow_policies).changes
+            self._policies.prepare(plan)
+            with self._changing:
+                try:
+                    changes = tuple(self._policies.update(plan, asked, answered, requests))
+                finally:
+                    self._changed()
+                    self._announce()
+            if changes != before:
+                for each in changes:
+                    why = "; ".join(problem.message() for problem in each.problems)
+                    log.info("Group Policy %s: %s: %s%s", each.policy, each.target, " ".join(filter(None, (each.name, each.action))), f": {why}" if why else "")  # fmt: skip
+            return self._policies.state(current.follow_policies)
+
+    def _ask_for_policies(self, controller: str) -> PolicyReport:
+        """At the controller that answered last time, if there is no other wish: another one may not have the same yet."""
+        last = self._policies.known.controller
+        if not controller and last:
+            try:
+                return self._look_up_policies(last, self._default_values)
+            except (DirectoryNotRead, NoControllerAnswers) as error:
+                log.info("%s doesn't tell the policies, so another domain controller is asked: %s", last, error)
         return self._look_up_policies(controller, self._default_values)
 
     def _default_values(self, connector: str, kind: TargetKind) -> Mapping[str, object]:
@@ -600,6 +714,11 @@ class Service:
         has the certificate requested that they need (#116).
         """
         with self._changing:
+            try:
+                if self._policies.settle():
+                    self._announce()
+            except PardusConnectorError as error:
+                log.error("can't look after the profiles from Group Policy: %s", error)
             self._use_logins()
             pause = self._switcher.settle()
             self._forget_logins()
@@ -671,9 +790,9 @@ class Service:
         connector = self._enrolled_connector(profile)
         if connector is not None:
             certificate = connector.certificate(profile.settings)
-            if self._profiles.status(profile).state is State.CONNECTED:
+            if self._profiles.status(profile).has_used_login:
                 certificate.accepted_by(profile.name)
-            else:  # cable out, out of range, or another owner's connection in use: it is tried later (#73)
+            else:  # cable out, out of range, nobody asked, or another owner's connection in use: it is tried later (#73)
                 certificate.given_to(profile.name)
         return changed
 
@@ -702,7 +821,7 @@ class Service:
                 except PardusConnectorError as error:
                     log.error("can't tell how profile %s does with its new certificate: %s", name, error)
                     continue
-                if status.state is State.CONNECTED:
+                if status.has_used_login:
                     log.info("profile %s logged in with the new certificate from %s", name, certificate.source.name)
                     certificate.accepted_by(name)
                 elif status.refused:
@@ -842,7 +961,7 @@ class Service:
         if certificate is None or not certificate.is_unproven_for(profile.name):
             return
         status = self._profiles.status(profile)
-        if status.state is State.CONNECTED:
+        if status.has_used_login:
             log.info("%s logged in to profile %s with their certificate from %s", login.person, profile.name, certificate.source.name)  # fmt: skip
             certificate.accepted_by(profile.name)
         elif status.refused and profile.name in certificate.untested():

@@ -71,7 +71,7 @@ def build(app: App) -> click.Group:
                     app.texts.network(info.target),
                     app.texts.owner(info),
                     info.connector or "?",
-                    _(N_("{state} (broken file)"), state=app.texts.state(info.status)) if info.broken else app.texts.state(info.status),
+                    app.texts.standing(info),
                 )
                 for info in infos
             ],
@@ -83,7 +83,8 @@ def build(app: App) -> click.Group:
         if name is not None:
             found = app.call(app.client.status, name)
             app.echo(app.texts.status(found))
-            info = _find(app, name) if found.refused else None
+            info = _find(app, name)
+            _say_policy(app, info)
             what_to_do = _what_to_do(app, dataclasses.replace(info, status=found)) if info is not None else None
             if what_to_do:
                 app.echo(what_to_do)
@@ -94,7 +95,7 @@ def build(app: App) -> click.Group:
             return
         app.table(
             (N_("NAME"), N_("STATUS"), N_("REASON")),
-            [(info.name, app.texts.state(info.status), app.texts.reason(info.status)) for info in infos],
+            [(info.name, app.texts.standing(info), app.texts.reason(info.status)) for info in infos],
         )
         for info in infos:
             what_to_do = _what_to_do(app, info)
@@ -111,6 +112,7 @@ def build(app: App) -> click.Group:
         app.say(N_("Network: {network}"), network=app.texts.network(profile.target))
         app.say(N_("For: {owner}"), owner=app.texts.owner(profile))
         app.say(N_("Connector: {label} ({connector})"), label=label, connector=profile.connector)
+        _say_policy(app, _find(app, name))
         fields = {field.name: field for field in info.fields} if info is not None else {}
         for key, value in profile.settings.items():
             field = fields.get(key)
@@ -365,13 +367,21 @@ def build(app: App) -> click.Group:
 
     # --- Group Policy (todo.md 1.6) ------------------------------------------------------------------
 
-    @command(
+    ask_controller = click.option("--controller", metavar=_(N_("HOST")), default="", help=_(N_("Ask this domain controller. Without it, the first one that answers is asked.")))  # fmt: skip
+
+    @main.group(
         "policy",
-        N_("Show what Group Policy in Active Directory says about 802.1X, and which profiles it would give. It changes nothing."),
-    )
+        help=_(N_("Show what Group Policy in Active Directory says about 802.1X, and which profiles it gives. That alone changes nothing: the profiles are kept up to date by themselves, or with `update`.")),
+        invoke_without_command=True,
+        options_metavar=metavar,
+        subcommand_metavar=_(N_("[COMMAND] [ARGUMENTS]...")),
+    )  # fmt: skip
     @click.option("--all", "everything", is_flag=True, help=_(N_("Also list the policies that aren't about cable or Wi-Fi.")))
-    @click.option("--controller", metavar=_(N_("HOST")), default="", help=_(N_("Ask this domain controller. Without it, the first one that answers is asked.")))  # fmt: skip
-    def show_policies(everything: bool, controller: str) -> None:
+    @ask_controller
+    @click.pass_context
+    def policy(ctx: click.Context, everything: bool, controller: str) -> None:
+        if ctx.invoked_subcommand is not None:
+            return
         report = app.ask_daemon(app.client.policies, _controller(app, controller))
         connectors = app.connectors()
         for line in policies.summary(app.texts, report):
@@ -390,6 +400,25 @@ def build(app: App) -> click.Group:
             for line in others:
                 app.echo(f"  {line}")
         app.say(N_("This only shows the policies. No profile was made or changed."))
+
+    @policy.command(
+        "update", cls=Command, app=app, options_metavar=metavar,
+        help=_(N_("Read Group Policy now, and make, change or remove the profiles that it gives. Settings that a network refused before are tried again.")),
+    )  # fmt: skip
+    @click.option("--dry-run", is_flag=True, help=_(N_("Only show what would change.")))
+    @ask_controller
+    def update_policies(dry_run: bool, controller: str) -> int:
+        controller = _controller(app, controller)
+        state = app.ask_daemon(app.client.update_policies, controller, True) if dry_run else app.change(app.client.update_policies, controller)
+        for line in policies.state(app.texts, dataclasses.replace(state, read="") if dry_run else state):
+            app.echo(line)
+        if dry_run and state.changes:
+            app.say(N_("Nothing was changed. This is what would be:"))
+        for each in state.changes:
+            _say_part(app, policies.change(app.texts, each), "")
+        if not state.changes and state.follows and not state.problems:
+            app.say(N_("No policy sets up a network of this PC."))
+        return utils.FAILURE if any(each.problems for each in state.changes) else utils.SUCCESS
 
     # --- fixing known problems (todo.md 1.5) ---------------------------------------------------------
 
@@ -498,6 +527,7 @@ def build(app: App) -> click.Group:
             if warning:
                 app.echo(warning, err=True)
             info = next((info for info in infos if info.name == each), None)
+            _say_policy(app, info)
             what_to_do = _what_to_do(app, info) if info is not None else None
             if what_to_do:
                 app.say(N_("Warning: the network refused the last login with {name}. {what_to_do}"), err=True, name=each, what_to_do=what_to_do)  # fmt: skip
@@ -506,6 +536,7 @@ def build(app: App) -> click.Group:
         if left_out:
             app.say(N_("Not checked, because that needs an administrator: {names}"), names=", ".join(left_out))
         _warn_about_certificates(app)
+        _warn_about_policies(app)
         for warning in notices.group_warnings(app.texts):
             app.echo(warning, err=True)
         return utils.FAILURE if found else utils.SUCCESS
@@ -722,6 +753,24 @@ def _say_status(app: App, name: str) -> None:
         return
     if status.state is not State.NOT_CONFIGURED:  # "no authentication" has nothing to connect with
         app.say(N_("Status: {status}"), status=app.texts.status(status))
+
+
+def _say_policy(app: App, info: ProfileInfo | None) -> None:
+    """What a Group Policy has to do with a profile (#129)."""
+    if info is not None and info.policy:
+        app.say(N_("From the Group Policy: {policy}"), policy=info.policy)
+    elif info is not None and info.set_aside:
+        app.say(N_("Set aside, because the Group Policy {policy} sets up this network."), policy=info.set_aside)
+
+
+def _warn_about_policies(app: App) -> None:
+    try:
+        state = app.call(app.client.policy_state)
+    except PardusConnectorError as error:  # what was checked is still worth showing
+        app.error(error)
+        return
+    for warning in policies.warnings(app.texts, state):
+        app.echo(warning, err=True)
 
 
 def _warn_about_certificates(app: App) -> None:

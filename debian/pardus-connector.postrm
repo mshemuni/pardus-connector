@@ -37,6 +37,8 @@ for path in profiles:
     else:
         continue
     owner = "machine" if profile.get("scope", "machine") == "machine" else f"user:{profile.get('user') or '*'}"
+    if profile.get("policy", "").strip():  # from a Group Policy (#129)
+        owner += "+policy"
     uid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"pact/{machine_id}/{target}/{owner}"))
     wanted.add(uid)
     # It has the password somebody logged in with (#113), maybe with a connector from another package (#122).

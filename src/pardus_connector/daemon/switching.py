@@ -7,6 +7,9 @@ Someone without one             the any-user profile, or else the machine's
 The network refuses them        the machine's (Q56)
 ==============================  ==========================================
 
+On a network that a Group Policy sets up, only the policy's profiles count
+(#129). Those that somebody made for it are set aside until it is gone (Q109).
+
 A profile that uses the login to the PC (#113) counts only for the person whose
 password its connection has, and has no connection before somebody logged in.
 
@@ -30,7 +33,7 @@ from pardus_connector.connectors.utils import Scope
 from pardus_connector.daemon import utils
 from pardus_connector.daemon.access import account_name, is_account, user_id
 from pardus_connector.daemon.screen import Person, Screen
-from pardus_connector.errors import AuthenticationFailed, PardusConnectorError, ProfileNotFound
+from pardus_connector.errors import AuthenticationFailed, PardusConnectorError
 from pardus_connector.files import write_file
 from pardus_connector.i18n import translate
 from pardus_connector.profiles import Profile, Profiles
@@ -64,8 +67,9 @@ class _Failures:
         self._path = Path(root_utils.RUNTIME_DIR) / utils.FAILED_LOGINS
         self._refused: dict[_Attempt, bool] = {}
         try:
-            for session, kind, name, user, refused in json.loads(self._path.read_text(encoding="utf-8")):
-                self._refused[_Attempt(session, Target(kind, name), Owner.for_user(user))] = bool(refused)
+            for session, kind, name, user, refused, *policy in json.loads(self._path.read_text(encoding="utf-8")):
+                owner = Owner(Scope.USER, user, any(policy))
+                self._refused[_Attempt(session, Target(kind, name), owner)] = bool(refused)
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError) as error:
@@ -87,7 +91,9 @@ class _Failures:
             self._store()
 
     def _store(self) -> None:
-        rows = [[a.session, a.target.kind, a.target.name, a.owner.user, refused] for a, refused in self._refused.items()]
+        rows = [
+            [a.session, a.target.kind, a.target.name, a.owner.user, refused, a.owner.policy] for a, refused in self._refused.items()
+        ]  # fmt: skip
         try:
             write_file(self._path, json.dumps(rows, ensure_ascii=False).encode())
         except OSError as error:
@@ -108,6 +114,7 @@ class Switcher:
         self._screen = screen
         self._announce = announce
         self._failures = _Failures()
+        self._in_force: set[tuple[Target, Owner]] = set()  # the profiles that are known not to be set aside
 
     # --- asking --------------------------------------------------------------------------------
 
@@ -115,8 +122,10 @@ class Switcher:
         """Whether a profile that is being applied should be connected with now, as ``Profiles.connects``.
 
         The machine's shouldn't while a person's connection is the right one:
-        that would take them off the network.
+        that would take them off the network. Nor should one that is set aside.
         """
+        if not owner.policy and self._profiles.covering(target) is not None:
+            return False
         person = self._screen.person()
         if owner.scope is Scope.USER:
             theirs = _theirs(self._usable(self._stored(target), person), person)
@@ -155,6 +164,7 @@ class Switcher:
         Otherwise the next event is soon enough. Only a logout while the login
         screen or a locked screen is in front makes no event.
         """
+        self.set_aside()
         person, to_try = self._screen.person(), []
         targets = {profile.target for profile in self.all() if profile.scope is Scope.USER}
         for target in sorted(targets, key=str):
@@ -174,6 +184,21 @@ class Switcher:
             if self._screen.person() != person:
                 return 0
         return None if self._screen.in_front else utils.LOCKED_CHECK
+
+    def set_aside(self) -> None:
+        """Keep the profiles that somebody made from being used where a Group Policy sets up the network, and only there (Q109)."""
+        stored = self.all()
+        covered = {target: self._profiles.covering(target, stored) is not None for target in {p.target for p in stored}}
+        for profile in stored:
+            key, aside = (profile.target, profile.owner), covered[profile.target]
+            if profile.policy is not None or (not aside and key in self._in_force):
+                continue
+            try:
+                self._backend.set_aside(profile.target, profile.owner, aside)
+            except PardusConnectorError as error:  # tried again at the next event
+                log.error("can't %s profile %s: %s", "set aside" if aside else "use again", profile.name, error)
+                continue
+            (self._in_force.discard if aside else self._in_force.add)(key)
 
     def connect(self, profile: Profile) -> bool:
         """Try a profile now, because someone asked for it. Return ``False`` if its network isn't there.
@@ -268,7 +293,7 @@ class Switcher:
 
     def _go_back(self, target: Target) -> bool:
         """Use the machine's connection. Return whether that works. Never raises."""
-        machine = self._stored(target).get(Owner.machine())
+        machine = _machines(self._stored(target))
         if machine is None:
             log.error("%s: there is no machine profile to go back to", target)
             return False
@@ -282,18 +307,13 @@ class Switcher:
 
     def all(self) -> list[Profile]:
         """The stored profiles, also those whose file has a mistake: they may still have their connection (Q49)."""
-        found = []
-        for name in self._profiles.names():
-            try:
-                profile, _ = self._profiles.inspect(name)
-            except ProfileNotFound:
-                continue  # deleted meanwhile
-            if profile is not None:
-                found.append(profile)
-        return found
+        return self._profiles.stored()
 
     def _stored(self, target: Target) -> dict[Owner, Profile]:
-        return {profile.owner: profile for profile in self.all() if profile.target == target}
+        """A network's profiles that count: if a Group Policy sets it up, only the policy's."""
+        stored = self.all()
+        covered = self._profiles.covering(target, stored) is not None
+        return {p.owner: p for p in stored if p.target == target and (p.policy is not None) is covered}
 
     def _usable(self, profiles: Mapping[Owner, Profile], person: Person | None) -> dict[Owner, Profile]:
         """The profiles without those that use the login of somebody else than ``person``, or of nobody yet (Q88)."""
@@ -325,7 +345,7 @@ class Switcher:
         if theirs is not None and person is not None:
             if _Attempt(person.session, target, theirs.owner) not in self._failures:
                 return theirs
-        return profiles.get(Owner.machine())
+        return _machines(profiles)
 
 
 class Worker:
@@ -360,7 +380,12 @@ def _theirs(profiles: Mapping[Owner, Profile], person: Person | None) -> Profile
     for owner, profile in profiles.items():
         if owner.user is not None and user_id(owner.user) == person.uid:
             return profile
-    return profiles.get(Owner.for_user())
+    return next((profile for owner, profile in profiles.items() if owner.scope is Scope.USER and owner.user is None), None)
+
+
+def _machines(profiles: Mapping[Owner, Profile]) -> Profile | None:
+    """The machine's own profile."""
+    return next((profile for owner, profile in profiles.items() if owner.scope is Scope.MACHINE), None)
 
 
 def _account(person: Person | None) -> str:

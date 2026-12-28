@@ -15,6 +15,9 @@ administrator writes or a management tool deploys::
     [locked]
     settings = server_name, check_server
 
+    [group_policy]
+    follow = no
+
 The file is optional and holds no secrets, so every user may read it. Nothing
 wrong with it ever stops pardus-connector: the problem is logged and the default is used,
 because a bad setting must never keep a machine off the network. Only creating
@@ -36,7 +39,7 @@ from pathlib import Path
 from pardus_connector import ini, utils
 from pardus_connector.connectors import Problem
 from pardus_connector.i18n import N_, resolve_language
-from pardus_connector.utils import Checker
+from pardus_connector.utils import Checker, Fixer
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +55,7 @@ class Settings:
     # As written, for ``pardus_connector.presets`` (#128): the defaults by section and name, and the locked settings.
     defaults: Mapping[str, Mapping[str, str]] = field(default_factory=dict, hash=False)
     locked: tuple[str, ...] = ()
+    follow_policies: bool = True  # whether Group Policy sets up networks (Q102, Q105)
     problem: Problem | None = None  # why the whole file is ignored. Its field is the file's path
 
 
@@ -110,7 +114,13 @@ def read() -> tuple[Settings, list[Message]]:
             f"'.', '_' or '-'; using {utils.CABLE_PREFIX!r}",
         ))  # fmt: skip
         prefix = ""
-    return Settings(prefix or utils.CABLE_PREFIX, defaults, locked), messages
+    follow = parser.get(utils.POLICIES_SECTION, utils.FOLLOW_KEY, fallback="").strip()
+    try:
+        follows = Fixer.to_boolean(follow) if follow else True
+    except ValueError:
+        messages.append((logging.ERROR, f"{path}: {utils.FOLLOW_KEY} = {follow!r} is neither yes nor no; using yes"))
+        follows = True
+    return Settings(prefix or utils.CABLE_PREFIX, defaults, locked, follows), messages
 
 
 def choose_language(option: str | None = None) -> tuple[str, list[Problem]]:

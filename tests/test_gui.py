@@ -949,3 +949,25 @@ def test_closing_while_something_goes_on(gui, client):
     wait_for(lambda: "connect" in client.calls)
     wait_for(lambda: True)
     assert gui.window.notice.text == ""
+
+
+# --- profiles from Group Policy (#129) -------------------------------------------------------------------------------
+
+
+def test_what_a_policys_profile_allows(gui, client):
+    values = {"identity": "pc1", "password": SECRET, "check_server": False}
+    client.store.save(Profile(name="policy-eno1-pc", target=CABLE, scope=Scope.MACHINE, connector="dummy", settings=values, policy="Office"))
+    window = gui().window
+    buttons = (window.connect_button, window.apply_button, window.change_button, window.delete_button)
+    assert [each.get_sensitive() for each in buttons] == [True, True, False, False]
+    assert any("Office. The profile is changed there" in each for each in shown(window.details))
+
+
+def test_what_a_profile_that_is_set_aside_allows(gui, client):
+    store(client)
+    client.set_aside["office"] = "Office"
+    window = gui().window
+    buttons = (window.connect_button, window.apply_button, window.change_button, window.delete_button)
+    assert [each.get_sensitive() for each in buttons] == [False, False, False, True]
+    assert any("The Group Policy Office sets up this network" in each for each in shown(window.details))
+    assert listed(window)[2] == f"{ME}, connected (set aside by the policy Office)"

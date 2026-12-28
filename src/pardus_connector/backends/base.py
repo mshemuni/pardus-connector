@@ -7,6 +7,7 @@ status. It knows nothing about how the settings were obtained.
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+from pardus_connector.backends import utils
 from pardus_connector.backends.utils import State, TargetKind
 from pardus_connector.connectors import EapSettings, Login
 from pardus_connector.connectors.utils import Scope
@@ -45,16 +46,21 @@ class Owner:
 
     Each owner of a target gets its own profile in the backend, with its own
     settings and secrets, so switching between machine and user never
-    overwrites a secret (Q45).
+    overwrites a secret (Q45). For the same reason a profile from a Group
+    ``policy`` (#129) is another one than the profile that somebody made, which
+    comes back as it was when the policy is gone (Q109).
     """
 
     scope: Scope
     user: str | None = None  # a user profile's account; None means any user
+    policy: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "scope", Scope(self.scope))
         if self.scope is Scope.MACHINE and self.user is not None:
             raise ValueError("a machine profile has no user")
+        if self.policy and self.user is not None:
+            raise ValueError("a Group Policy names no user")
         if self.user is not None and not Checker.is_user_name(self.user):
             raise ValueError("a user name can't be empty or hold ':', '/', spaces or control characters")
 
@@ -68,9 +74,8 @@ class Owner:
         return cls(Scope.USER, user)
 
     def __str__(self) -> str:
-        if self.scope is Scope.MACHINE:
-            return "machine"
-        return f"user:{self.user or '*'}"
+        whose = "machine" if self.scope is Scope.MACHINE else f"user:{self.user or '*'}"
+        return f"{whose}+policy" if self.policy else whose
 
 
 @dataclass(frozen=True)
@@ -78,6 +83,21 @@ class Status:
     state: State
     reason: str = ""
     refused: bool = False  # the last login failed because the network refused it, not because nobody answered
+
+    @property
+    def has_used_login(self) -> bool:
+        """Whether it is connected, and with a login. A cable may also work without one (Q108)."""
+        return self.state is State.CONNECTED and self.reason not in (utils.NO_LOGIN, utils.LOGIN_REFUSED)
+
+    @property
+    def is_logged_in(self) -> bool:
+        """Whether the network let this PC in by its login, and hasn't refused it since."""
+        return self.has_used_login and not self.reason and not self.refused
+
+    @property
+    def is_wrong(self) -> bool:
+        """Whether the last login failed for a reason that stays: the network refused it, or this PC the server."""
+        return self.refused or self.reason.startswith(utils.SERVER_NOT_ACCEPTED)
 
 
 @dataclass(frozen=True)
@@ -97,13 +117,18 @@ class Backend(ABC):
     """
 
     @abstractmethod
-    def apply(self, target: Target, owner: Owner, settings: EapSettings, connect: bool = True) -> bool:
+    def apply(
+        self, target: Target, owner: Owner, settings: EapSettings, connect: bool = True, aside: bool = False
+    ) -> bool:
         """Create or update the profile of ``owner`` for ``target``, and connect with it. Return whether anything changed.
 
         Running it again with the same settings changes nothing. With
         ``connect=False`` the settings are only stored, for example while
         another owner's profile is in use. A mistake in them then shows only
         when they are used, and the previous settings aren't put back.
+
+        With ``aside``, which goes with ``connect=False``, the profile is set
+        aside, or stays so (``set_aside``).
 
         Settings with a ``person`` hold the password of their login to the PC,
         or their certificate: only they may use the profile, and it is never backed up.
@@ -127,6 +152,22 @@ class Backend(ABC):
     @abstractmethod
     def disconnect(self, target: Target, owner: Owner) -> None:
         """Stop using the profile of ``owner``, if it is in use. What is used instead is left to the system."""
+
+    @abstractmethod
+    def set_aside(self, target: Target, owner: Owner, aside: bool) -> bool:
+        """Keep the profile of ``owner`` from being used, or let it be used again. Return whether anything changed.
+
+        Its settings and secrets stay, for when the Group Policy that came
+        before it is gone (Q109). It is disconnected if it is in use.
+        """
+
+    @abstractmethod
+    def cables(self) -> dict[Target, bool]:
+        """The PC's cable interfaces, and for each whether a Group Policy for cable is about it (#129).
+
+        It isn't about those of virtual devices, nor about one that belongs to something bigger, such as a bridge.
+        One that NetworkManager doesn't manage is missing, as if it were unplugged: that can last only a moment.
+        """
 
     @abstractmethod
     def can_connect(self, target: Target) -> bool:

@@ -84,6 +84,16 @@ class Desk:
         """Whether something can be changed now."""
         return self.loaded and not self.busy and self.form is None
 
+    def can(self, what: str) -> bool:
+        """Whether something can be done with the chosen profile now: ``connect``, ``apply``, ``change`` or ``delete``.
+
+        A profile from a Group Policy is changed there, and one that is set aside isn't used (#129).
+        """
+        info = self.info
+        if not self.is_free or info is None:
+            return False
+        return what not in (("change", "delete") if info.policy else ()) + (("connect", "apply", "change") if info.set_aside else ())
+
     # --- the profiles ----------------------------------------------------------------------------------
 
     def load(self) -> None:

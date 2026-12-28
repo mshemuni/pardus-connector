@@ -1,6 +1,7 @@
 """Utilities of the backends package. See CONTRIBUTING.md for the convention."""
 
 import enum
+import re
 from pathlib import Path
 
 from pardus_connector.errors import AuthenticationFailed, AuthenticationTimeout, CommandFailed
@@ -40,6 +41,10 @@ AUTH_TIMEOUT = 75
 # it does so after 14 (both seen on Pardus 25), too soon for any useful limit.
 USER_AUTH_TIMEOUT = 45
 
+# The same where a cable also works without 802.1X (Q108): NetworkManager then goes on without a login, so this is how
+# long a PC waits for its network where nothing asks for one. A login that takes longer still counts when it is done.
+OPTIONAL_AUTH_TIMEOUT = 15
+
 # Seconds `nmcli connection up` waits for the connection, as in the pilot's install guide.
 UP_WAIT = 100
 
@@ -71,6 +76,19 @@ MACHINE_ID_FILE = Path("/etc/machine-id")
 # nmcli's exit status when a connection or device doesn't exist.
 NOT_FOUND = 10
 
+# What a Group Policy's new connection takes over from the one that the socket had, so that a PC with a fixed address
+# keeps it (#129): NetworkManager's properties that start like this. The rest is the policy's.
+CARRIED_OVER = (
+    "ipv4.", "ipv6.", "802-3-ethernet.", "proxy.", "connection.zone", "connection.mdns", "connection.llmnr",
+    "connection.dns-over-tls", "connection.metered",
+)  # fmt: skip
+# What nmcli calls a cable connection.
+ETHERNET = "802-3-ethernet"
+
+# Where the kernel has the network interfaces, as links to their devices, and where those lead that no hardware has.
+INTERFACES_DIR = Path("/sys/class/net")
+VIRTUAL_DEVICES_DIR = Path("/sys/devices/virtual")
+
 # What nmcli calls a Wi-Fi network's security if it uses 802.1X, such as "WPA2 802.1X".
 WIFI_8021X = "802.1X"
 
@@ -88,6 +106,8 @@ NM_ROOT = "/org/freedesktop"
 # wpa_supplicant's own D-Bus service. Its signal "EAP" says how a login ended: "completion", then the result.
 SUPPLICANT = "fi.w1.wpa_supplicant1"
 SUPPLICANT_INTERFACE = f"{SUPPLICANT}.Interface"
+SUPPLICANT_ROOT = "/fi/w1/wpa_supplicant1"
+SUPPLICANT_LOGGED_IN = "completed"  # an interface's state after a login. Without one, a cable is only "associated"
 EAP_ENDED = "completion"
 EAP_REFUSED = "failure"
 DBUS_OBJECT_MANAGER = "org.freedesktop.DBus.ObjectManager"
@@ -105,6 +125,8 @@ DEVICE_AT_REST = {DEVICE_UNMANAGED, 20, DEVICE_DISCONNECTED, DEVICE_ACTIVATED, D
 # NMDeviceStateReason values that mean 802.1X failed: no secrets (refused, no answer, or a stored secret
 # is wrong), the others with what they mean, and the one for a supplicant that took too long.
 REASON_NO_SECRETS = 7
+# The one for no address. Where a cable also works without 802.1X, a refused login ends in this: the port stays shut.
+REASON_NO_ADDRESS = 5
 REASON_TEXTS = {
     8: N_("802.1X supplicant disconnected"),
     9: N_("802.1X supplicant configuration failed"),
@@ -118,11 +140,19 @@ REASON_AUTH_TIMEOUT = 11
 # Turkish, the carrier is a telephone company.
 CARRIER_CHANGED = N_("Carrier/link changed")
 
+# What a status says about a cable that works without a login (Q108): nobody asked for one, or it was refused.
+NO_LOGIN = N_("without an 802.1X login")
+LOGIN_REFUSED = N_("the login was refused, but the cable works without it")
+
 # What a status says when its device isn't there.
 NO_DEVICE = N_("the device doesn't exist")
 
 # The name people see of a NetworkManager profile.
 CONNECTION_NAME = "connection.id"
+
+# Whether NetworkManager connects with a profile by itself, and whether a cable also works without a login (Q108).
+AUTOCONNECT = "connection.autoconnect"
+OPTIONAL = "802-1x.optional"
 
 # Who may use a NetworkManager profile: user:NAME, or empty for everyone.
 PERMISSIONS = "connection.permissions"
@@ -159,7 +189,12 @@ JOURNAL_DELAY = 0.1
 
 
 class Fixer(_Fixer):
-    """Backend-specific fixers. Empty for now."""
+    """Backend-specific fixers."""
+
+    @staticmethod
+    def to_plain_number(value: str) -> str:
+        """nmcli shows some numbers with their meaning, such as ``2 (yes)``, and takes them only without it."""
+        return re.sub(r"^(-?[0-9]+) \([^()]*\)$", r"\1", value)
 
 
 class Checker(_Checker):
@@ -169,3 +204,13 @@ class Checker(_Checker):
     def is_full_timeout(seconds: object, timeout: float) -> bool:
         """``True`` when a login that failed after ``seconds`` ran into the 802.1X ``timeout``."""
         return Checker.is_number(seconds) and seconds >= timeout - TIMER_MARGIN  # type: ignore[operator]
+
+    @staticmethod
+    def is_real_interface(name: str) -> bool:
+        """``True`` for one that hardware has and that belongs to nothing bigger, such as a bridge."""
+        path = Path(INTERFACES_DIR) / name
+        try:
+            device = path.resolve(strict=True)
+        except OSError:
+            return False  # unplugged meanwhile
+        return not device.is_relative_to(VIRTUAL_DEVICES_DIR) and not (path / "master").exists()

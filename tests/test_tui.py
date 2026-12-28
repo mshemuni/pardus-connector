@@ -29,6 +29,7 @@ from pardus_connector.enrollment.authorities import Authority, CaCertificate, Te
 from pardus_connector.errors import AccessDenied, AuthenticationFailed, ServiceUnavailable
 from pardus_connector.frontends.texts import Texts
 from pardus_connector.frontends.utils import Place
+from pardus_connector.profiles import Profile
 
 pytest.importorskip("textual")
 
@@ -1217,3 +1218,29 @@ def test_hearing_the_daemon(client, monkeypatch):
     client.handlers[0]()
     stop()
     assert heard == ["load"] and threads[0] is not threading.current_thread() and not threads[0].is_alive()
+
+
+# --- profiles from Group Policy (#129) -------------------------------------------------------------------------------
+
+
+@in_terminal
+async def test_what_a_policys_profile_allows(tui, client):
+    values = {"identity": "pc1", "password": SECRET, "check_server": False}
+    client.store.save(Profile(name="policy-eno1-pc", target=CABLE, scope=Scope.MACHINE, connector="dummy", settings=values, policy="Office"))
+    async with tui() as person:
+        assert person.keys == ["n", "c", "a", "q"]
+        await person.press("e")
+        await person.press("d")
+        assert person.editor is None and client.store.names() == ["policy-eno1-pc"]
+        assert "Group Policy Office." in person.text
+
+
+@in_terminal
+async def test_what_a_profile_that_is_set_aside_allows(tui, client):
+    store(client)
+    client.set_aside["office"] = "Office"
+    async with tui() as person:
+        assert person.keys == ["n", "d", "q"]
+        await person.press("c")
+        assert not [call for call in client.backend.calls if call[0] == "connect"][1:]
+        assert "Set aside" in person.text

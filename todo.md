@@ -43,7 +43,7 @@ That means **plain GTK 4 without libadwaita** *(Claude's reading of the answer)*
 - *Names:* the program is `pardus-connector-gui`, and its app ID, menu entry and icon are `tr.org.pardus.connector.gui`. A second start brings the open window to the front.
 - *GTK 4.12 or later* is needed, for its dialogs and for scrolling to a mistake. Pardus 25 has 4.18.
 - *Unused objects (found with #119, 2026-12-25):* Python ends them in whichever thread it is at the moment. In one that asks the daemon, that ended widgets while GTK used others, and GTK 4.18 then sometimes ended the whole program. So Python does it only in GTK's own thread now, after an answer arrived (`gui/work.py`).
-- *Profiles that can't be changed on the PC (#129):* one place in the window (`Window.show_state`) says which buttons can be used for the shown profile, and one in the TUI (`Main.show_keys`) which keys. #129 needs a mark on such a profile and a condition there; neither program has them yet.
+- *Profiles that can't be changed on the PC (#129):* one place in the window (`Window.show_state`) says which buttons can be used for the shown profile, and one in the TUI (`Main.show_keys`) which keys. Since #129 both ask `frontends/desk.py` (`can`), which also knows the profiles that are set aside.
 - **Tried on a copy of the Pardus 25 VM (2026-12-25), in Turkish:** an ordinary user at the screen found the program in the menu by "network" and "ag", created a profile with a wrong password, entered the right one, was connected, entered a new one after it was changed on the server, and deleted the profile, all without an administrator's password. For the machine's profile, Pardus's window asked for the administrator's. That password wasn't typed; what comes after it was tried with a polkit rule in the VM that allows it. A real Wi-Fi card hasn't been tried.
 
 **Proposed (#119's implementation, Claude's choices), the TUI:**
@@ -162,10 +162,11 @@ What it does:
 **Prevention — Decided (Q32):** pardus-connector can't prevent a short `dNSHostName`. pardus-connector runs after Ahenk, and Ahenk is what joins the machine to the domain. The fix (Q79) handles it. **Decided (Q33):** no change is proposed to the Ahenk project.
 
 **When — Decided (Q31):** never automatically. When pardus-connector finds a short `dNSHostName`, it reports it and **asks yes/no** before fixing it.
+- **Decided (Q110), an exception:** for a profile from a Group Policy (#129), pardus-connector corrects it by itself, because nobody is there to ask and the PC gets no certificate without it. For every other profile Q31 stays as it is *(Claude's reading of the answer)*.
 
 **Proposed (not decided):**
 - Where a person can answer (the CLI in a terminal, the TUI, the GUI), pardus-connector asks, defaulting to *no*.
-- Where nobody can answer (the daemon's renewal timer, a CLI without a terminal), pardus-connector never fixes it. It logs the problem and suggests `pardus-connector fix dns-hostname` (the Q25 pattern).
+- Where nobody can answer (the daemon's renewal timer, a CLI without a terminal), pardus-connector never fixes it, except for a profile from a Group Policy (Q110). It logs the problem and suggests `pardus-connector fix dns-hostname` (the Q25 pattern).
 - `pardus-connector fix dns-hostname` asks yes/no too.
 - The pilot's `repair_short_dns` setting is dropped, since it only existed to allow the automatic fix.
 - Keep the pilot's wait-and-re-read for AD replication after the change.
@@ -224,6 +225,7 @@ What it does:
 **Missing Samba password copy — Decided (Q25):** not a blocker:
 - Certificate-based machine auth needs only the keytab; the existing code works this way (1.4).
 - When the computer-account *password* option meets a join without Samba's copy, pardus-connector **reports it** (log + error, 1.9) and **suggests a fix subcommand**, every time it finds the problem.
+- **Decided (Q110):** that stays so for a profile from a Group Policy (#129): pardus-connector doesn't fix it by itself, and `check` names it. The fix sets a new computer password in the domain and changes SSSD's settings.
 - The subcommand fixes it: it sets `ad_update_samba_machine_account_password = true` in the domain's section of `sssd.conf` and runs `adcli update --domain=… --domain-controller=… --computer-password-lifetime=0 --add-samba-data`. It backs up `sssd.conf`, `smb.conf`, `secrets.tdb` and the keytab first (1.10).
   - *Seen in the lab (adcli 0.9.2, Samba 4.22, SSSD 2.10.1), for #108 and #109:*
     - According to adcli's manual, `--add-samba-data` writes nothing while the password is 30 days old or younger. `--computer-password-lifetime=0` forces a new password in AD.
@@ -435,15 +437,42 @@ SCEP and EST are standard ways to request a certificate, mostly from CAs other t
   - **From Group Policy (#125 reads the policies, #129 makes the profiles):** the wired and wireless policies have the EAP method, the trusted roots, the server name and the Wi-Fi's name. The auto-enrollment policy only tells a PC to request a certificate by itself; the request still goes to the CA, as today.
     - **Decided (Q102):** pardus-connector does with the policies what Windows does: it creates and updates the profiles by itself, and nobody has to do anything on the PC. So a mistake in a policy, or in reading it, reaches every PC.
     - What Windows does, by Microsoft's documentation (looked up 2026-12-25): it reads the policies again about every 90 minutes, plus up to 30. Wi-Fi profiles from a policy are read-only and always come before the PC's and the users' own. Not found there: the same for cable, and what becomes of a profile once its policy is gone.
-    - Proposed, following from that: a profile from a policy can't be changed or deleted on the PC, and it replaces one that was made by hand for the same network, which is backed up. A policy names no person, so it gives machine and any-user profiles (Q69 stays as it is).
+    - **Tried on Windows (2026-12-28)**, with the test domain's server as the PC, one cable card, and a cable policy that doesn't enforce 802.1X:
+      - While the policy applies, its profile hides the PC's own, and `netsh lan delete profile` is refused.
+      - The next time Windows reads the policies after the policy was unlinked, its profile is gone and the PC's own one is back.
+      - The cable has no switch that asks for 802.1X. Windows used it all the same, at most 14 seconds after the policy came ("Connected. Network does not support authentication").
+      - Not tried: Wi-Fi, a policy that enforces 802.1X (`OneXEnforced`), and Windows 10 or 11.
+    - **Tried on Pardus 25.2 (2026-12-28)**, on such a cable: with a machine profile as pardus-connector makes them, the PC had no connection 3½ minutes after its start, although a cable profile without 802.1X was there too. After 2½ minutes NetworkManager gave the 802.1X one up and started it again. With `802-1x.optional` the cable worked once `802-1x.auth-timeout` had passed: after 75 seconds with 75, after 16 with 15.
+    - **Tried in the lab (2026-12-28)**, Pardus 25.2 and a switch port, with `802-1x.optional`, `802-1x.auth-timeout` 15 and an address from DHCP:
+      - The login works: connected after 2 seconds.
+      - Nobody asks for 802.1X and the port is open: connected after 16 seconds, without a login. When the switch asks later, the PC logs in at once and the connection stays up.
+      - The RADIUS server refuses: after 15 seconds NetworkManager goes on without a login, waits 45 seconds for an address, and starts again. The switch keeps the port shut.
+      - The RADIUS server answers after 24 seconds: the next try works, connected after 34 seconds.
+      - After a refusal that follows the TLS handshake, wpa_supplicant writes no `CTRL-EVENT-EAP-FAILURE`.
+    - **Decided (Q108):** a cable works where nothing asks for 802.1X, such as at home or in a meeting room, as on Windows. A policy that enforces 802.1X stays strict, and so do profiles made by hand. This is an exception to Q16 (1.9). NetworkManager then also keeps the link up after a refused login. pardus-connector still reports the refusal, and the switch decides what the port lets through.
+      - Proposed: NetworkManager's `802-1x.optional`, with a wait of 15 seconds.
+    - **Decided (Q109):** a policy comes before a profile that a person made for themselves for the same network. Theirs is set aside, not deleted, and comes back when the policy is gone.
+      - *(Claude's reading of the answer)*: it is the same for the PC's and the any-user profile made by hand, and also if the policy has only the PC's login or only the user's.
+    - **Decided (Q110):** pardus-connector corrects a short name of the PC in AD by itself when a policy's profile needs a certificate (1.4), but not a missing copy of the computer's password in Samba (1.5).
+      - Proposed: the limits of `fix dns-hostname` stay: only a missing or a short name is changed, never another one.
+    - **Decided (Q111):** if a policy wants a certificate and no policy says whether PCs request one by themselves (auto-enrollment), pardus-connector requests it. If a policy turns that off, it doesn't. The CA still decides who gets one. Windows is stricter: it requests one only if a policy turns it on.
+    - Proposed, following from that: a profile from a policy can't be changed or deleted on the PC. A policy names no person, so it gives machine and any-user profiles (Q69 stays as it is).
     - Proposed, unlike Windows: if the network refuses what a new policy says, the profile that worked before comes back, as with a new certificate (#73).
     - Proposed: nobody is there to pick a CA or a template, so for these profiles they are looked up whenever the policies are read. If more than one fits and the settings file names none, pardus-connector doesn't guess: it requests nothing and says so.
     - **Decided (Q105):** this is on from the start, as on Windows, on every PC in a domain. So an update of the package can replace a profile that somebody made by hand, as soon as the domain has a policy for the same network.
     - Proposed: the settings file can turn it off for a PC.
+    - **Proposed (2026-12-28, Claude's choices, shown to the user with Q108 to Q111):**
+      - *Cable sockets:* a cable policy names none, so it covers every real one, also of a dock or an adapter that is plugged in later.
+      - *A policy is gone:* its profile goes and the earlier one comes back, but only if the domain clearly answered.
+      - *Partly usable:* if only the PC's part of a policy works, or only the user's, that part is used, and `check` says what is wrong with the other.
+      - *Refused, and nothing was there before:* the new profile stays and the error is shown (as in 1.10).
+      - *A changed policy* is used at once, so the network drops for a moment.
+    - As on Windows, a new PC needs a network without 802.1X once, to read the policies and to get its certificate.
+    - How it is built is in 2.6.
   - **Which PCs may use 802.1X — the user's point (2026-12-25):** not every PC is authorized. A domain group, an OU or a GPO could say which ones are, or all of them are.
     - A Windows domain already says so in three places. The **policy**: it is linked to the whole domain or to an OU, and can be limited to a group, so a PC that isn't meant gets no 802.1X settings. The **CA**: the template's permissions say who may request a certificate. The **RADIUS server**: it can let in only the members of a group. Only that last one is a protection, because whoever has root on a PC can change everything on it.
     - **Decided (Q106):** pardus-connector knows it from Group Policy alone, as Windows does. A PC with a policy gets its profiles, and one without gets none. Somebody can still make a profile by hand, and then the CA and the network decide.
-    - Proposed: a PC that loses its policy is treated as on Windows. If the CA or the network refuses the PC, the message says that it may not be authorized.
+    - Proposed: a PC that loses its policy is treated as on Windows: the policy's profile goes, and the earlier one comes back. If the CA or the network refuses the PC, the message says that it may not be authorized.
     - **Found (2026-12-25, Samba's source, 4.21.3 and 4.22; not tried):** Samba's `get_gpo_list` respects domains, OUs, enforced links and blocked inheritance, but not a policy's limit to a group. It never looks at the right "Apply Group Policy", only at the right to read, and it gives a PC the rights of the system itself. So a policy for one group would seem to be for every PC in its OU. pardus-connector has to check that right itself (#125).
     - **Tried for #125 (2026-12-25, lab, Samba's AD, SSSD join):** the PC reads the policies with its own ticket and plain `ldapsearch`, as #124 does, in 0.3 seconds. The policies were made by hand, with the text of Microsoft's example ([MS-GPWL 4.2](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpwl/28c5b916-3ee0-480c-a5eb-0f8570b36861)); none was made by Windows.
       - The PC's groups, nested ones too, come from the attribute `tokenGroups`. With them and the policy's permissions, all cases came out right: a member, a member through another group, not a member, a denial, an enforced policy, blocked inheritance, and a WMI filter that is there.
@@ -462,8 +491,8 @@ SCEP and EST are standard ways to request a certificate, mostly from CAs other t
       - *Profiles:* EAP-TLS gives `enrolled-certificate` for the PC and `domain-login` with a certificate for users. PEAP with MSCHAPv2 gives `directory-service` with the computer account and `domain-login` with the password. The CA and the template come from the settings file or from #124's lookup; for users, only templates for people count.
       - *Named as not usable:* other EAP methods, smart cards, guest logins, hidden and ad hoc networks, Wi-Fi security other than WPA and WPA2, server names that are patterns, and the old form for Windows XP. Also a policy that switches off the check of the RADIUS server, or names no server or no CA. Other settings that pardus-connector doesn't use, such as timers, are listed.
       - A trusted CA is only a SHA-1 fingerprint in the policy. Its certificate is looked for in the policies, then in AD, then among this PC's own.
-      - Several server names are joined with `;`. That NetworkManager takes such a list isn't tried with a login yet; #129 needs it.
-      - Not handled: a setting that an administrator locked on the PC and that differs from the policy (#129).
+      - Several server names are joined with `;`. Tried with a login (2026-12-28): one right name anywhere in the list is enough, and with none, or only a part of a name, the PC refuses the server.
+      - A setting that an administrator locked on the PC and that differs from the policy makes that part of the policy unusable (#129, 2.6).
     - **Tried in the lab (2026-12-25)**, on an SSSD join, with policies made by hand after Microsoft's specification: in 0.75 seconds the right policy for cable and Wi-Fi, with CA, template and profiles. When the winning policy was taken away again and again, the right one followed each time, down to one for the site.
     - **Tried with Windows (2026-12-28):** a Windows Server 2022 test domain with its own AD CS, and policies filled in in the Group Policy editor. On an SSSD join and a winbind join, the cable and Wi-Fi settings are the same as in Windows. In ten cases (groups, order, enforced and blocked links) the same policy counts as in Windows' own Group Policy Modeling. The winbind PC needed a keytab first (#145).
     - **Found there:** with the templates of a standard AD CS, four seem to fit a PC and two a user, because pardus-connector doesn't read who may use them. So no profile from an EAP-TLS policy would be complete. Solved with #146.
@@ -519,6 +548,7 @@ Notes:
 
 ### 1.9 Failures
 **Decided (Q16):** when 802.1X fails or the switch doesn't answer, pardus-connector **logs it and raises an error**. It never quietly keeps the link up without 802.1X.
+- **Decided (Q108), an exception:** a cable profile from a Group Policy that doesn't enforce 802.1X (#129) lets the cable work where nothing asks for 802.1X (1.6). A refused login is still logged and raised.
 
 **Proposed:**
 - The same rule applies to wireless.
@@ -756,6 +786,7 @@ The answers below were given by approving the drafted issues with the defaults p
 - **Two people logged in at once — Decided (Q57):** the connection follows the person at the screen. If Alice locks the screen and Bob logs in, Bob's connection is used, and Alice's again when she returns. The network drops for a moment each time.
 - **Switching back at logout (found 2026-12-21):** NetworkManager leaves a connection up at logout when root started it, even one limited to that user, so pardus-connector must switch back itself (`nm-manager.c`, 1.52).
 - **Switching — as approved in #41:** the daemon works out which connection each network should use whenever something may have changed, and when it starts, and switches only if it is the wrong one. Nobody at the screen: the machine's. Someone with their own profile: theirs. Someone without one: the any-user profile, or else the machine's. User profiles keep autoconnect off, so without the daemon the machine's connection is used. Changing the machine's profile while a user is connected doesn't disconnect them: the new settings are tried when they are next used, and the old ones aren't put back then.
+  - **Decided (Q109):** a profile from a Group Policy comes before the person's own for the same network (#129, 1.6).
 - **Proposed (#41's implementation, Claude's choices):**
   - The daemon listens to NetworkManager's and logind's D-Bus signals instead of running `nmcli monitor`, whose text is made for people.
   - While the login screen or an empty console is in front, whoever was there before still counts as long as they are logged in, because some desktops lock the screen that way. logind doesn't tell when they log out then, so the daemon looks every 5 seconds. After a daemon start with nobody in front, the latest login counts.
@@ -771,6 +802,30 @@ The answers below were given by approving the drafted issues with the defaults p
   - A connector's secret field gets back the stored secret with the same `EapSettings` name (`password`, `private_key_password`). A secret field with another name must be given at every `apply`.
   - Read errors never quote the file's content.
   - If the backend fails on a profile it already had, the old profile file and copies are put back, as the backend puts its old settings back (Q39). A new profile is kept.
+- **Proposed (#129's implementation, Claude's choices):**
+  - *When:* the policies are read when the daemon starts, and then every 90 minutes plus up to 30. After a failure it is tried again after 30 seconds, and then after 1, 5, 15 and 30 minutes; a change of the network brings that forward, to 15 seconds after the last try at the earliest. A change of the keytab or of the settings file counts at once. The domain controller that answered last is asked first. A PC that was never in a domain isn't told anything.
+  - *Names:* `policy-eno1-pc` and `policy-eno1-users`, or `policy-wifi-Corp-pc`. A Wi-Fi name with other characters is shortened, with 6 characters of its hash. The profiles are stored like all others, with the policy's name, and can't be changed or deleted on the PC. A set-aside profile can only be deleted, and nobody can make a new one for a network that a policy sets up.
+  - *Cable:* an unplugged socket keeps its profiles, and one that becomes part of a bridge loses them. The policy's connection takes over the IP settings that the socket had.
+  - *Nothing changes* while the domain doesn't answer, while the settings file can't be read, and for a kind of network where the policy can't be read, has a WMI filter, or the PC's site isn't known. `check` says why.
+  - *Partly usable:* the usable part isn't used either if somebody made a profile for the other login: that one would stop working, with nothing in its place.
+  - *Refused:* the PC goes back to the policy's settings from before, or else to the profiles made by hand. The refused settings are remembered until the policy changes or an administrator runs `policy update`. No answer counts as a refusal only where the network worked just before. A refusal after the settings have worked once isn't the policy's fault, and neither is that of a person's own login.
+  - *The certificate is missing:* the profile is stored without a connection, the profiles made by hand stay in use, and the daily run asks for the certificate again. If a policy turns auto-enrollment off, the daily run also doesn't renew certificates that only policies' profiles use. An administrator still can.
+  - *The server's check* is never off, also if the policy says so. The settings file's defaults fill in what a policy leaves out.
+  - *Switching it off:* `[group_policy] follow = no` in the settings file removes the policies' profiles. A PC that has left the domain keeps them.
+  - *Without a login:* the status says whether nobody asked for one ("without an 802.1X login") or it was refused, and a refusal is logged also where the port is open anyway. wpa_supplicant tells which, because NetworkManager doesn't.
+  - *A certificate that both use:* a profile made by hand that comes back takes the present certificate first, as the policy may have got a new one meanwhile.
+  - *Seeing it:* `policy` shows the policies, `policy update` applies them now, and `--dry-run` only shows what would change. `list`, `show`, `status`, `check`, the window and the TUI name the policy.
+  - What is known about the policies is in `/var/lib/pardus-connector/group-policy.json`, which only root can read.
+  - *Tried in the lab (2026-12-28)*, Pardus 25.2 with the package, Samba's AD and a switch port, with a hand-made profile for the PC:
+    - A policy with a wrong server name: the PC tried it for 61 seconds and went back to the hand-made profile. With the right name it logged in, and the hand-made profiles were set aside.
+    - The policy gone and back: about 5 seconds each, with the right profiles in use.
+    - A refusal by the RADIUS server after it had worked: the policy's profile stayed, and the status had the reason. With the port open for everyone, it said that the cable works without the login. Two mistakes were found here and corrected: the reason was lost at the next try, and at an open port it was neither shown nor logged.
+    - A wrong server name at a port that is open for everyone: back to the hand-made profile after 16 seconds. `check` then only says that the login was refused; that it was the server's name is in the log.
+    - Nobody asks for a login: the cable worked after 17 seconds. An enforced policy turned `802-1x.optional` off; what such a cable does where nobody asks was not tried.
+    - A network card plugged in later got the policy. The daemon killed in the middle of a change, and a restart of the PC: the policy's profiles were in use afterwards.
+    - AD had only the PC's short name: it was corrected, and the certificate came. `follow = no` brought the hand-made profiles back.
+  - *Tried with the Windows domain (2026-12-28)*, a PC joined with SSSD, the policies made in Windows' editor: installing the package was enough for the profiles. AD CS issued a new certificate for them. With the link to the policy off, they were gone at the next update, and the PC's earlier connection was back.
+  - *Not tried:* a person's login through a policy's profile (only in the automated tests), Wi-Fi (no adapter, only the profiles were made), a winbind join, a login in the Windows domain (it has no switch), and several PCs at once.
 
 ---
 
@@ -982,7 +1037,7 @@ If the tests fail, stop and report instead of merging.
   - [ ] #125 Read 802.1X and certificate settings from Group Policy. Written and tried in the lab (2026-12-25), and with policies made by Windows (2026-12-28). Left: `gpresult` on a Windows PC
   - [x] #145 Log in to the domain on a winbind PC without `/etc/krb5.keytab` (found with #125; #129 needs it)
   - [x] #146 Find only the certificate templates that this PC may use (found with #125; #129 needs it) (2026-12-28)
-  - [ ] #129 Create and update the profiles from Group Policy, as Windows does (needs #125, #145 and #146; Q102). Named by the user as next, before the GUI (2026-12-25)
+  - [ ] #129 Create and update the profiles from Group Policy, as Windows does (needs #125, #145 and #146; Q102, Q105, Q106, Q108 to Q111). Named by the user as next, before the GUI (2026-12-25). Written, and tried in the lab and with the Windows domain (2026-12-28). Left: a real Wi-Fi network, a person's login, and the other points under "Not tried" in 2.6
   - Then the front ends:
   - [x] #118 GUI: a window for the profiles (needs #117 and #128). It also leaves room for profiles that can't be changed on the PC, as #129 makes them (2026-12-25)
   - [x] #119 TUI: the profiles in a full-screen terminal (needs #117 and #128) (2026-12-25)
@@ -1004,7 +1059,7 @@ If the tests fail, stop and report instead of merging.
 - [x] Connector `SingleSignOn`: it became two, `enrolled-certificate` (#63) and `domain-login` (#113)
 - [x] Certificate enrollment sources: AD CS (#62), renewal (#63), EST (#120) and SCEP (#121)
 - [ ] Settings from the domain instead of typing them: from Group Policy (#125). From AD (#124) is done
-- [ ] Create and update the profiles from Group Policy, as Windows does (#129, Q102)
+- [ ] Create and update the profiles from Group Policy, as Windows does (#129, Q102, Q108 to Q111). Written; what is left to try is in 2.6
 - [x] Defaults for the forms, and locked settings (#128, 2.6). Before the GUI and the TUI
 - [x] Delete users' expired certificates (#130, Q103)
 - [x] Domain-login SSO, password way: the PAM hook and the connector `domain-login` (#113)
@@ -1034,7 +1089,7 @@ If the tests fail, stop and report instead of merging.
 
 Numbers are never reused. An answered question leaves this table and gets a History line.
 
-There are none now. The next number is Q108.
+There are none now. The next number is Q112.
 
 ---
 
@@ -1042,6 +1097,8 @@ There are none now. The next number is Q108.
 
 Newest first. Entries from before the rename (#100) say `pact`, as pardus-connector was called then.
 
+- **2026-12-28**: Wrote #129: pardus-connector follows the policies for cable and Wi-Fi by itself, with `policy update` and `[group_policy] follow` in the settings file. Before, both trials with a switch were done in the lab (1.6). The choices Claude made are marked Proposed in 2.6, with what was tried in the lab and with the Windows test domain, and what wasn't. All 2865 tests pass on Python 3.12 and 3.13. The issue stays open for what wasn't tried.
+- **2026-12-28**: Answered Q108 to Q111 for #129, each as Claude recommended. Q108: a cable works where nothing asks for 802.1X, unless the policy enforces it, which is an exception to Q16. Q109: a policy comes before a person's own profile for the same network, which is set aside and comes back later. Q110: pardus-connector corrects a short name of the PC in AD by itself, which is an exception to Q31, but Samba's copy of the password stays an administrator's command (Q25). Q111: a certificate is requested unless a policy turns that off. Before, Claude tried on the Windows test server what becomes of a cable profile when its policy goes, and on a Pardus PC how long a cable without 802.1X takes. Recorded in 1.4, 1.5, 1.6, 1.9 and 2.6, and on #129. The smaller points there are Claude's proposals. No code changed.
 - **2026-12-28**: Wrote #145: on a PC that joined with winbind and has no keytab, the machine logs in to the domain with the password that Samba keeps. The choices Claude made are marked Proposed in 1.6. Tried with the Windows test domain, on a PC joined with Pardus's own tool and changed in nothing: `policy` and `certificate authorities` answer, a certificate was issued, winbind changed the password, and the certificate was renewed. No keytab was there at any time, and Samba's files stayed as they were. On an SSSD join, everything works as before. Not tried: a network login in that domain, which has no switch.
 - **2026-12-28**: Wrote #146: only the certificate templates count that this PC, or every user of its domain, may use by their permissions in AD. Before, four fitted a PC on a standard AD CS, so `create` had to ask and a profile from Group Policy (#129) couldn't be complete. The choices Claude made are marked Proposed in 1.6. All 2654 tests pass on Python 3.12 and 3.13, and it was tried with the Windows test domain.
 - **2026-12-28**: Tried #125 with a real Windows domain: the user installed a Windows Server 2022 VM, and Claude set it up as the test domain `win.test` with AD CS, made the policies in the Group Policy editor, and joined a Pardus 25.2 PC with SSSD and with winbind. The results are on #125 and in 1.6. What was found became #145 (winbind PCs without a keytab) and #146 (templates that the PC may not use), created as the user asked. Their details are Claude's proposals. Also found: SSSD in the Turkish locale stays offline if the domain's name has an "i", which isn't pardus-connector's fault. No code changed.

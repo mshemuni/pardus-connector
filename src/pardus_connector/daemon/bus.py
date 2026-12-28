@@ -129,6 +129,8 @@ class Server:
             "ClearCertificateRequest": self._clear_certificate_request,
             "GetAuthorities": self._get_authorities,
             "GetPolicies": self._get_policies,
+            "GetPolicyState": self._get_policy_state,
+            "UpdatePolicies": self._update_policies,
             "GetDnsName": self._get_dns_name,
             "FixDnsName": self._fix_dns_name,
             "GetSambaPassword": self._get_samba_password,
@@ -311,6 +313,13 @@ class Server:
 
     def _get_policies(self, caller: Caller, controller: str) -> GLib.Variant:
         return _dictionary(wire.pack_policies(self._service.policies(caller, _controller(controller))))
+
+    def _get_policy_state(self, caller: Caller) -> GLib.Variant:
+        return _dictionary(wire.pack_policy_state(self._service.policy_state(caller)))
+
+    def _update_policies(self, caller: Caller, controller: str, only_look: bool) -> GLib.Variant:
+        state = self._service.update_policies(caller, _controller(controller), only_look)
+        return _dictionary(wire.pack_policy_state(state))
 
     def _get_dns_name(self, caller: Caller) -> GLib.Variant:
         return _dictionary(wire.pack_dns_name(self._service.dns_name(caller)))

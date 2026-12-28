@@ -59,6 +59,12 @@ def page(
         (texts.text(N_("For")), Fixer.to_printable(texts.owner(info))),
         (texts.text(N_("Connector")), _label(texts, info, connector)),
     ]
+    if info.policy:
+        text = texts.text(N_("{policy}. The profile is changed there, and can't be changed or deleted on this PC."), policy=info.policy)
+        about.append((texts.text(N_("Group Policy")), Fixer.to_printable(text)))
+    if info.set_aside:
+        text = texts.text(N_("The Group Policy {policy} sets up this network, so its own profile is used instead."), policy=info.set_aside)
+        about.append((texts.text(N_("Set aside")), Fixer.to_printable(text)))
     lines = [notices.certificate(texts, each) for each in certificates if info.name in each.profiles]
     return Page(
         name=Fixer.to_printable(info.name),
@@ -121,7 +127,4 @@ def heading(texts: Texts, info: ProfileInfo) -> str:
 
 def summary(texts: Texts, info: ProfileInfo) -> str:
     """Whom a profile is for and how it does, such as ``alice, connected``."""
-    state = texts.state(info.status)
-    if info.broken:
-        state = texts.text(N_("{state} (broken file)"), state=state)
-    return Fixer.to_printable(f"{texts.owner(info)}, {state}")
+    return Fixer.to_printable(f"{texts.owner(info)}, {texts.standing(info)}")

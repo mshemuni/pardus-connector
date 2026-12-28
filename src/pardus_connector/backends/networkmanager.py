@@ -17,6 +17,9 @@
   limit. So pardus-connector follows wpa_supplicant's messages during a user's login and
   ends it at the first refusal (Q61). The user is soon back on the machine's
   connection, and their password isn't sent again, which could lock their account.
+- A Group Policy's profile (#129) is ``Corp (pc1, group policy)``, next to the one that
+  somebody made, which is only kept from connecting meanwhile (``set_aside``). On a cable
+  it may work without 802.1X (Q108), and it takes over the socket's IP settings.
 - A profile's file is backed up before it is changed or deleted (#16).
 - Secrets are stored in the profile, NetworkManager's root-only file, and
   are written through ``nmcli connection edit`` on standard input (Q38). They
@@ -46,12 +49,13 @@ from pardus_connector.backends.supplicant import (
     SupplicantFeed,
     SupplicantLog,
     follow_supplicant_log,
+    is_logged_in,
     read_supplicant_log,
     refusal,
     refuses_us,
     run_command,
 )
-from pardus_connector.backends.utils import Checker, State, TargetKind
+from pardus_connector.backends.utils import Checker, Fixer, State, TargetKind
 from pardus_connector.backup import backup
 from pardus_connector.connectors import EapSettings, Login
 from pardus_connector.connectors.utils import Scope
@@ -136,8 +140,20 @@ def _pairs(properties: dict[str, str]) -> list[str]:
     return [item for pair in properties.items() for item in pair]
 
 
-def _auth_timeout(owner: Owner) -> int:
+def _auth_timeout(owner: Owner, optional: bool = False) -> int:
+    if optional:
+        return utils.OPTIONAL_AUTH_TIMEOUT
     return utils.AUTH_TIMEOUT if owner.scope is Scope.MACHINE else utils.USER_AUTH_TIMEOUT
+
+
+def _autoconnect(owner: Owner, aside: bool) -> str:
+    """The daemon connects a user's profile while that user is at the screen."""
+    return "yes" if owner.scope is Scope.MACHINE and not aside else "no"
+
+
+def _last_used(connection: Mapping[str, str]) -> int:
+    timestamp = connection.get("connection.timestamp", "")
+    return int(timestamp) if timestamp.isdigit() else 0
 
 
 def _from_bytes(value: str) -> str:
@@ -177,6 +193,7 @@ class NetworkManager(Backend):
         supplicant_feed: SupplicantFeed = follow_supplicant_log,
         logins: Logins | None = None,
         private_files: Callable[[], bool | None] = checks_private_files,
+        logged_in: Callable[[str], bool | None] = is_logged_in,
     ) -> None:
         if not Checker.is_cable_prefix(cable_prefix):
             raise ValueError(f"not a valid cable prefix: {cable_prefix!r}")
@@ -188,6 +205,7 @@ class NetworkManager(Backend):
         self._supplicant_feed = supplicant_feed
         self._logins = logins if logins is not None else Logins()
         self._private_files = private_files
+        self._logged_in = logged_in  # on a cable that is in use
 
     def checks_private_files(self) -> bool | None:
         return self._private_files()
@@ -205,13 +223,15 @@ class NetworkManager(Backend):
         """The name people see (Q50, Q52, Q55); profiles are found by their UUID, never by name."""
         network = target.name if target.kind is TargetKind.WIFI else f"{self._cable_prefix}-{target.name}"
         who = _short_name(self._host_name()) if owner.scope is Scope.MACHINE else owner.user or "users"
-        return f"{network} ({who})"
+        return f"{network} ({who}, group policy)" if owner.policy else f"{network} ({who})"
 
     # --- Backend ---------------------------------------------------------------
 
-    def apply(self, target: Target, owner: Owner, settings: EapSettings, connect: bool = True) -> bool:
+    def apply(
+        self, target: Target, owner: Owner, settings: EapSettings, connect: bool = True, aside: bool = False
+    ) -> bool:
         uid, name = self.profile_uuid(target, owner), self.profile_name(target, owner)
-        properties, secrets = self._desired(target, owner, settings)
+        properties, secrets = self._desired(target, owner, settings, aside)
         for key, value in secrets.items():
             if value:
                 _check_secret(key, value)  # before anything changes
@@ -223,6 +243,8 @@ class NetworkManager(Backend):
 
         if current is None:
             self._add(target, uid, name, properties)
+            if owner.policy and target.kind is TargetKind.WIRED:
+                self._carry_over(target, uid)
             self._set_secrets(uid, {key: value for key, value in secrets.items() if value})
             log.info("created profile %s for %s", name, target)
         else:
@@ -312,6 +334,33 @@ class NetworkManager(Backend):
             self._nmcli("connection", "down", "uuid", uid)
             log.info("disconnected profile %s for %s", self.profile_name(target, owner), target)
 
+    def set_aside(self, target: Target, owner: Owner, aside: bool) -> bool:
+        uid, name = self.profile_uuid(target, owner), self.profile_name(target, owner)
+        current = self._read(uid)
+        if current is None:
+            return False
+        autoconnect, changed = _autoconnect(owner, aside), False
+        if current.get(utils.AUTOCONNECT, "") != autoconnect:
+            backup(*self._files(uid))
+            self._nmcli("connection", "modify", "uuid", uid, utils.AUTOCONNECT, autoconnect)
+            changed = True
+        if aside and self._active_device(uid) is not None:
+            self._nmcli("connection", "down", "uuid", uid)
+            changed = True
+        if changed:
+            log.info("profile %s for %s %s", name, target, "is set aside" if aside else "can be used again")
+        return changed
+
+    def cables(self) -> dict[Target, bool]:
+        names = {
+            name: Checker.is_real_interface(name)
+            for name, kind, state, _ in self._devices() if kind == "ethernet" and not state.startswith(utils.UNMANAGED)
+        }  # fmt: skip
+        if any(names.values()):  # it may also belong to a bridge or a bond that isn't in use now
+            parts = {each.get("connection.interface-name") for each in self._connections() if each.get("connection.slave-type")}
+            names = {name: real and name not in parts for name, real in names.items()}
+        return {Target.wired(name): names[name] for name in sorted(names)}
+
     def can_connect(self, target: Target) -> bool:
         device = self._available_device(target)
         if device is None or target.kind is TargetKind.WIRED:
@@ -323,6 +372,7 @@ class NetworkManager(Backend):
 
         While it is connecting again, the reason and ``refused`` still say how the last login failed.
         Connected and ``refused`` means that the network asked again since, and NetworkManager didn't notice (#108).
+        Connected with a reason is a cable that works without a login (Q108).
         """
         uid = self.profile_uuid(target, owner)
         if uid not in self._uuids():
@@ -337,7 +387,10 @@ class NetworkManager(Backend):
         state = _code(info.get("GENERAL.STATE", "")) or 0
         if info.get("GENERAL.CON-UUID", "") == uid:
             if state == 100:
-                return Status(State.CONNECTED, refused=self._logins.refused_again(uid))
+                refused = self._logins.refused_again(uid)
+                if owner.policy and target.kind is TargetKind.WIRED and self._logged_in(device) is False:
+                    return Status(State.CONNECTED, utils.LOGIN_REFUSED if refused else utils.NO_LOGIN, refused)
+                return Status(State.CONNECTED, "", refused)
             if 40 <= state < 100:
                 return Status(State.CONNECTING, failure or "", refused)
         if failure is not None and state >= utils.DEVICE_DISCONNECTED:
@@ -401,7 +454,9 @@ class NetworkManager(Backend):
     # --- profile settings ----------------------------------------------------
 
     @staticmethod
-    def _desired(target: Target, owner: Owner, settings: EapSettings) -> tuple[dict[str, str], dict[str, str]]:
+    def _desired(
+        target: Target, owner: Owner, settings: EapSettings, aside: bool
+    ) -> tuple[dict[str, str], dict[str, str]]:
         """The profile's properties and its secrets, as nmcli takes them."""
         s = settings
         check = s.check_server
@@ -411,8 +466,7 @@ class NetworkManager(Backend):
         only_for = s.person or owner.user
         password = "" if raw or s.password is None else s.password
         properties = {
-            # The daemon connects a user's profile while that user is at the screen.
-            "connection.autoconnect": "yes" if owner.scope is Scope.MACHINE else "no",
+            utils.AUTOCONNECT: _autoconnect(owner, aside),
             "connection.autoconnect-priority": str(utils.AUTOCONNECT_PRIORITY),
             # A named user's profile is for that user alone, and so is one with the password somebody logged in
             # to the PC with, or with their certificate (Q88). The others are for every user.
@@ -436,8 +490,10 @@ class NetworkManager(Backend):
             # 0: stored in the profile (Q38); 4: not needed.
             "802-1x.password-flags": "0" if password else "4",
             "802-1x.private-key-password-flags": "0" if s.private_key_password else "4",
-            "802-1x.auth-timeout": str(_auth_timeout(owner)),
+            "802-1x.auth-timeout": str(_auth_timeout(owner, s.optional)),
         }
+        if owner.policy and target.kind is TargetKind.WIRED:  # other profiles don't get a new property
+            properties[utils.OPTIONAL] = "yes" if s.optional else "no"
         if owner.scope is Scope.USER:
             properties["connection.auth-retries"] = "1"  # the lowest; NetworkManager's default is 3
         secrets = {
@@ -457,6 +513,31 @@ class NetworkManager(Backend):
             "ipv4.method", "auto", "ipv6.method", "auto",  # automatic IP settings, only when created (1.7)
             *_pairs(properties),
         )  # fmt: skip
+
+    def _carry_over(self, target: Target, uid: str) -> None:
+        """Give a new cable connection the IP settings of the one that the socket had, such as a fixed address."""
+        found = [
+            each for each in self._connections()
+            if each.get("connection.interface-name") == target.name and each.get("connection.type") == utils.ETHERNET
+            and not each.get("connection.slave-type") and each.get("connection.uuid") not in (uid, None)
+        ]  # fmt: skip
+        active = self._active_uuid(target.name)
+        source = max(found, key=_last_used, default={}).get("connection.uuid") if active in (uid, None) else active
+        if source is None:
+            return
+        new, old = self._read(uid) or {}, self._read(source) or {}
+        changes = {
+            key: Fixer.to_plain_number(value) for key, value in old.items()
+            if key.startswith(utils.CARRIED_OVER) and value != new.get(key, "")
+        }  # fmt: skip
+        if not changes:
+            return
+        try:
+            self._nmcli("connection", "modify", "uuid", uid, *_pairs(changes))
+        except CommandFailed:
+            self._nmcli("connection", "delete", "uuid", uid)  # without its address, the PC would be off the network
+            raise
+        log.info("the new connection for %s has the IP settings of %s", target, old.get(utils.CONNECTION_NAME, source))
 
     def _set_secrets(self, uid: str, secrets: dict[str, str]) -> None:
         """Store secrets through nmcli's editor on standard input, never as arguments (Q38).
@@ -539,6 +620,16 @@ class NetworkManager(Backend):
     def _uuids(self) -> list[str]:
         return self._nmcli("--terse", "--fields", "UUID", "connection", "show").stdout.split()
 
+    def _connections(self) -> list[dict[str, str]]:
+        """Every connection, with what it is for."""
+        fields = "connection.uuid,connection.type,connection.interface-name,connection.slave-type,connection.timestamp"
+        uuids = self._uuids()
+        if not uuids:
+            return []
+        command = ("--terse", "--fields", fields, "connection", "show", *uuids)
+        output = self._nmcli(*command, allowed=(0, utils.NOT_FOUND)).stdout  # one may be deleted meanwhile
+        return [_properties(each) for each in output.split("\n\n") if each.strip()]
+
     def _files(self, uid: str) -> list[Path]:
         """The file NetworkManager keeps the profile in, to back it up."""
         for line in self._nmcli("--terse", "--fields", "UUID,FILENAME", "connection", "show").stdout.splitlines():
@@ -558,6 +649,10 @@ class NetworkManager(Backend):
             if len(fields) == 2 and fields[0] == uid and fields[1]:
                 return fields[1]
         return None
+
+    def _active_uuid(self, device: str) -> str | None:
+        """The connection that is active on a device, if any."""
+        return (self._device_info(device) or {}).get("GENERAL.CON-UUID") or None
 
     def _device_info(self, device: str) -> dict[str, str] | None:
         result = self._nmcli(
@@ -588,6 +683,7 @@ class NetworkManager(Backend):
         if device is None:
             log.info("%s isn't available now; profile %s will be used when it is", target, name)
             return False
+        optional = owner.policy and (self._read(uid) or {}).get(utils.OPTIONAL) == "yes"
         command = ["--wait", str(utils.UP_WAIT), "connection", "up", "uuid", uid, "ifname", device]
         start, started = time.time(), time.monotonic()
         refused = None
@@ -602,6 +698,10 @@ class NetworkManager(Backend):
             raise AuthenticationFailed(interface=device, reason=refused)
         if result.returncode == 0:
             log.info("connected %s with profile %s", device, name)
+            if optional and self._logged_in(device) is False:
+                refused = refusal(self._supplicant_log(start, ended).split("\n"), device, ended=True)
+                if refused is not None:
+                    self._logins.asked_again(uid, refused=True)  # ``LoginWatcher`` says so, but maybe later
             return True
         info = self._device_info(device) or {}
         reason = info.get("GENERAL.REASON", "")
@@ -613,6 +713,8 @@ class NetworkManager(Backend):
                 error: PardusConnectorError = timeout
             else:
                 error = AuthenticationFailed(interface=device, reason=refused or utils.NO_SECRETS)
+        elif optional and (refused := refusal(self._supplicant_log(start, ended).split("\n"), device, ended=True)):
+            error = AuthenticationFailed(interface=device, reason=refused)
         elif code == utils.REASON_AUTH_TIMEOUT:
             error = timeout
         elif code in utils.REASON_AUTH_FAILED:

@@ -128,8 +128,9 @@ class Window(Gtk.ApplicationWindow):
         self.working.set_visible(desk.busy)
         self.spinner.set_spinning(desk.busy)
         self.new_button.set_sensitive(desk.is_free)
-        for button in (self.connect_button, self.apply_button, self.change_button, self.delete_button):
-            button.set_sensitive(desk.is_free and desk.info is not None)
+        buttons = {"connect": self.connect_button, "apply": self.apply_button, "change": self.change_button, "delete": self.delete_button}
+        for what, button in buttons.items():
+            button.set_sensitive(desk.can(what))
         self.sidebar.set_sensitive(desk.form is None)
         self.details.set_free(desk.is_free)
         if ends and self._used is not None and not self._has_focus():

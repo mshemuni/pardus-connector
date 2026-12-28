@@ -708,3 +708,47 @@ def test_without_setfacl_the_profile_is_still_saved(profiles, accounts, ca_cert,
     monkeypatch.setattr(utils, "SETFACL", "no-such-setfacl")
     assert profiles.save(users(ca_cert=str(ca_cert))) is True
     assert "could not set who may read its copies" in caplog.text
+
+
+# --- profiles from Group Policy (#129) -----------------------------------------------------------------
+
+POLICY = Owner(Scope.MACHINE, policy=True)
+
+
+def from_policy(**changes):
+    return dataclasses.replace(make(name="policy", policy=None), policy="Ağ ilkesi", **changes)
+
+
+def test_a_policys_profile_is_kept_with_its_mark(profiles, backend):
+    profiles.save(from_policy(optional=True))
+    loaded = profiles.load("policy")
+    assert (loaded.policy, loaded.optional, loaded.owner) == ("Ağ ilkesi", True, POLICY)
+    assert backend.profiles[WIRED, POLICY].optional
+    profiles.save(make())  # next to the one that somebody makes
+    assert set(backend.profiles) == {(WIRED, POLICY), (WIRED, Owner.machine())}
+    assert not profiles.load("office").optional
+
+
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [({"scope": Scope.USER, "user": "alice"}, "user"), ({"policy": None, "optional": True}, "optional")],
+)
+def test_what_a_policys_profile_cant_be(profiles, changes, field):
+    assert field in {problem.field for problem in profiles.check(dataclasses.replace(from_policy(), **changes))}
+
+
+def test_somebodys_own_profile_is_set_aside(profiles, backend):
+    profiles.save(make())
+    profiles.save(from_policy())
+    assert profiles.covering(WIRED) == "Ağ ilkesi" and profiles.covering(WIFI) is None
+    assert (profiles.set_aside_by(profiles.load("office")), profiles.set_aside_by(profiles.load("policy"))) == ("Ağ ilkesi", None)
+    backend.calls.clear()
+    assert profiles.save(make(identity="new"))  # stored, and not connected with
+    assert (WIRED, Owner.machine()) in backend.aside and not [call for call in backend.calls if call[0] == "connect"]
+
+
+def test_a_policys_profile_without_a_connection_takes_nobodys_place(profiles, backend):
+    profiles.save(make())
+    profiles.save(from_policy(), connect=False, build=lambda connector, settings: None)
+    assert profiles.names() == ["office", "policy"] and (WIRED, POLICY) not in backend.profiles
+    assert profiles.covering(WIRED) is None

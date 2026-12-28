@@ -142,8 +142,11 @@ class Backend(ABC):
         """
 
     @abstractmethod
-    def connect(self, target: Target, owner: Owner) -> bool:
+    def connect(self, target: Target, owner: Owner, after_refusal: bool = False) -> bool:
         """Connect with the stored profile of ``owner``, whatever ``target`` is connected with now.
+
+        ``after_refusal`` says that the network has just refused another login.
+        A switch may ignore the PC for a while then, so it takes more asking.
 
         Return ``False`` if ``target`` isn't there: the cable is out or the
         network is out of range. Raises the 802.1X error if it fails.

@@ -95,6 +95,30 @@ def follow_supplicant_log(since: float) -> Iterator[Iterable[str]]:
 
 def is_logged_in(device: str) -> bool | None:
     """Whether a cable that is in use has a login. It may work without one (Q108). ``None`` if it can't be told."""
+    return _interface(device)[1]
+
+
+def ask_again(device: str) -> None:
+    """Make wpa_supplicant begin the login on a cable anew, so that it asks the switch now (Q112).
+
+    It has no method for only asking. After a logoff and a logon it asks within one or two seconds.
+    Nothing is done if the login has worked meanwhile.
+    """
+    path, logged_in = _interface(device)
+    if path is None or logged_in is not False:
+        return
+    for method in ("EAPLogoff", "EAPLogon"):  # the second one also if the first one failed: without it, there is no login
+        try:
+            result = run_command(["busctl", "call", utils.SUPPLICANT, path, utils.SUPPLICANT_INTERFACE, method])
+        except OSError as error:
+            log.warning("can't make wpa_supplicant ask again on %s: %s", device, error)
+            return
+        if result.returncode != 0:
+            log.warning("can't make wpa_supplicant ask again on %s: %s: %s", device, method, result.stderr.strip())
+
+
+def _interface(device: str) -> tuple[str | None, bool | None]:
+    """wpa_supplicant's D-Bus object for a device, and whether it is logged in. ``None`` for what can't be told."""
 
     def ask(*command: str) -> object:
         result = run_command(["busctl", "--json=short", *command])
@@ -103,12 +127,13 @@ def is_logged_in(device: str) -> bool | None:
     try:
         found = ask("call", utils.SUPPLICANT, utils.SUPPLICANT_ROOT, utils.SUPPLICANT, "GetInterface", "s", device)
         if not isinstance(found, list) or not found:
-            return None  # wpa_supplicant isn't running, or doesn't have the interface
-        state = ask("get-property", utils.SUPPLICANT, str(found[0]), utils.SUPPLICANT_INTERFACE, "State")
+            return None, None  # wpa_supplicant isn't running, or doesn't have the interface
+        path = str(found[0])
+        state = ask("get-property", utils.SUPPLICANT, path, utils.SUPPLICANT_INTERFACE, "State")
     except (OSError, ValueError, KeyError, TypeError) as error:
         log.warning("can't ask wpa_supplicant about %s: %s", device, error)
-        return None
-    return state == utils.SUPPLICANT_LOGGED_IN if isinstance(state, str) else None
+        return None, None
+    return path, state == utils.SUPPLICANT_LOGGED_IN if isinstance(state, str) else None
 
 
 def refuses_us(reason: str | None) -> bool:
@@ -117,6 +142,11 @@ def refuses_us(reason: str | None) -> bool:
     Not when this machine didn't accept the server: that says nothing about its own certificate.
     """
     return bool(reason) and not str(reason).startswith(utils.SERVER_NOT_ACCEPTED)
+
+
+def was_asked(messages: Iterable[str], device: str) -> bool:
+    """Whether the network has asked for a login on ``device``. It reads no further, so the messages may still be coming in."""
+    return any(line.startswith(f"{device}: CTRL-EVENT-EAP-STARTED") for line in messages)
 
 
 def refusal(messages: Iterable[str], device: str, ended: bool = False) -> str | None:

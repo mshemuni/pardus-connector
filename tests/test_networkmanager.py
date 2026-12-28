@@ -5,7 +5,8 @@ import queue
 import subprocess
 import sys
 import threading
-from contextlib import contextmanager
+import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +15,8 @@ import pytest
 import pardus_connector.backends.networkmanager as nm_module
 from pardus_connector import utils
 from pardus_connector.backends import Network, Owner, State, Status, Target, supplicant
-from pardus_connector.backends.logins import Logins
+from pardus_connector.backends import utils as nm_utils
+from pardus_connector.backends.logins import Logins, LoginWatcher
 from pardus_connector.backends.networkmanager import NetworkManager
 from pardus_connector.backends.supplicant import Result, run_command
 from pardus_connector.backends.utils import LOGIN_REFUSED, NO_LOGIN, NO_SUCCESS, SERVER_NOT_ACCEPTED
@@ -90,6 +92,7 @@ class FakeNmcli:
         self.up_seconds = 0  # how long the next `connection up` calls take
         self.live = []  # what wpa_supplicant writes while the next `connection up` runs, which then waits for its end
         self.live_ending = None  # what else happens then: None, "success" or "timeout"
+        self.meanwhile = None  # called in a thread of its own while such a login runs
         self.feed = None  # the messages as pardus-connector follows them, while it does
         self.down = threading.Event()
         self.reacted = threading.Event()  # pardus-connector has read every message, or has ended the login
@@ -157,6 +160,11 @@ class FakeNmcli:
         if self.feed is not None and text:
             self.write(text)
             assert self.reacted.wait(5), "pardus-connector stopped reading"
+        if self.meanwhile is not None:
+            other = threading.Thread(target=self.meanwhile)
+            other.start()
+            other.join(5)
+            assert not other.is_alive(), "it waits for the login's end"
         if self.live_ending is None:
             assert self.down.wait(5), "pardus-connector didn't end the login"
             return 4
@@ -1344,6 +1352,159 @@ def test_nothing_else_ends_a_users_login(fake, both, log):
         both.connect(WIRED, ALICE)
     assert caught.value.values == {"interface": "eno1", "seconds": 45}
     assert fake.commands("connection", "down") == []
+
+
+@pytest.fixture
+def signals(fake, logins):
+    """NetworkManager's and wpa_supplicant's signals for the cable, as the daemon gets them."""
+    watcher = LoginWatcher(logins, supplicant_log=lambda since, until: fake.supplicant_log, in_background=lambda work: work(),
+                           logged_in=lambda _: False, later=lambda *_: None)  # fmt: skip
+    watcher.added("/device", {nm_utils.NM_DEVICE: {"Interface": "eno1"}})
+
+    def connect(uid):
+        watcher.added(f"/active/{uid}", {nm_utils.NM_ACTIVE: {"Uuid": uid}})
+        watcher.properties_changed("/device", nm_utils.NM_DEVICE, {"ActiveConnection": f"/active/{uid}"})
+
+    return SimpleNamespace(connect=connect, refuse=lambda: watcher.login_ended("eno1", refused=True),
+                           accept=lambda: watcher.login_ended("eno1", refused=False))  # fmt: skip
+
+
+@pytest.mark.parametrize("policy", [False, True])
+def test_a_refused_certificate_ends_a_users_login_at_once(fake, both, logins, signals, caplog, policy):
+    """wpa_supplicant has no message for it, only a signal (#153)."""
+    owner = ALICE
+    if policy:  # on such a cable, NetworkManager would wait for an address, too
+        owner = POLICY_USERS
+        both.apply(WIRED, owner, ttls(optional=True), connect=False)
+    uid = both.profile_uuid(WIRED, owner)
+
+    def refused():
+        signals.connect(uid)
+        signals.refuse()
+
+    fake.live, fake.meanwhile, fake.supplicant_log = [REFUSED_BY_POLICY], refused, REFUSED_BY_POLICY
+    with pytest.raises(AuthenticationFailed) as caught:
+        both.connect(WIRED, owner)
+    assert caught.value.values == {"interface": "eno1", "reason": nm_utils.NO_SUCCESS}
+    assert fake.commands("connection", "down") == [["connection", "down", "uuid", uid]]
+    assert both.status(WIRED, owner) == Status(State.FAILED, nm_utils.NO_SUCCESS, refused=True)
+    assert "802.1X on eno1 with profile" in caplog.text
+    signals.connect(uid)
+    assert both.connect(WIRED, owner) is True
+    assert both.status(WIRED, owner).state is State.CONNECTED
+
+
+def test_a_refusal_that_is_told_in_both_ways_ends_a_users_login_once(fake, both, signals):
+    def refused():
+        signals.connect(both.profile_uuid(WIRED, ALICE))
+        signals.refuse()
+
+    fake.live, fake.meanwhile, fake.supplicant_log = [REFUSED], refused, REFUSED
+    with pytest.raises(AuthenticationFailed) as caught:
+        both.connect(WIRED, ALICE)
+    assert caught.value.values["reason"] == "the login was refused"
+    assert len(fake.commands("connection", "down")) == 1
+
+
+@pytest.mark.parametrize("who", ["the machine", "another profile", "somebody who was let in"])
+def test_other_refusals_dont_end_a_login(fake, both, signals, who):
+    owner = MACHINE if who == "the machine" else ALICE
+
+    def refused():
+        signals.connect(both.profile_uuid(WIRED, MACHINE if who == "another profile" else owner))
+        if who == "somebody who was let in":  # the switch asks again before NetworkManager is done
+            signals.accept()
+        signals.refuse()
+
+    fake.live, fake.live_ending, fake.meanwhile, fake.supplicant_log = [REFUSED_BY_POLICY], "success", refused, REFUSED_BY_POLICY
+    if who == "the machine":  # to NetworkManager it works (#150)
+        with pytest.raises(AuthenticationFailed):
+            both.connect(WIRED, owner)
+    else:
+        assert both.connect(WIRED, owner) is True
+    assert fake.commands("connection", "down") == []
+
+
+def test_a_signal_that_comes_when_the_login_is_over_ends_nothing(fake, both, signals):
+    signals.connect(both.profile_uuid(WIRED, ALICE))
+    assert both.connect(WIRED, ALICE) is True
+    signals.refuse()
+    assert fake.commands("connection", "down") == []
+
+
+# --- the machine's login after a refused one: the switch may ignore the PC (Q112, #153) ---
+
+
+@pytest.fixture
+def asked(both, monkeypatch):
+    """The devices on which the network was asked again. It is quicker here than on a real PC."""
+    devices = []
+    monkeypatch.setattr(nm_utils, "ASK_AGAIN", 0.01)
+    both._ask_again = devices.append
+    return devices
+
+
+def until(condition):
+    end = time.monotonic() + 5
+    while not condition():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.001)
+
+
+def test_the_network_is_asked_again_until_it_answers(fake, both, asked, caplog):
+    counts = []
+
+    def answers_late():
+        until(lambda: len(asked) >= 3)
+        fake.write(ANOTHER_DEVICE)
+        count = len(asked)
+        until(lambda: len(asked) > count)  # that was another network
+        fake.write(REFUSED_BY_POLICY)
+        time.sleep(0.1)  # until it has been read
+        counts.append(len(asked))
+        time.sleep(0.1)  # a RADIUS server may take its time
+        counts.append(len(asked))
+
+    fake.live, fake.live_ending, fake.meanwhile = [""], "success", answers_late
+    with caplog.at_level(logging.INFO):
+        assert both.connect(WIRED, MACHINE, after_refusal=True) is True
+    assert counts[0] == counts[1] and set(asked) == {"eno1"}
+    assert caplog.text.count("asked again") == 1
+    assert fake.commands("connection", "down") == []
+    assert both.status(WIRED, MACHINE).state is State.CONNECTED
+
+
+def test_nothing_is_asked_when_the_login_is_over(fake, both, asked):
+    """Also when it fails. Somebody else may be connecting by then."""
+    fake.live, fake.live_ending, fake.meanwhile = [""], "timeout", lambda: until(lambda: asked)
+    fake.fail_reason, fake.fail_error = "0 (No reason given)", NO_SECRETS
+    with pytest.raises(AuthenticationFailed):
+        both.connect(WIRED, MACHINE, after_refusal=True)
+    count = len(asked)
+    time.sleep(0.05)
+    assert len(asked) == count
+
+
+def test_a_network_that_answers_at_once_isnt_asked_again(fake, both, asked, monkeypatch):
+    def answers():
+        fake.write(REFUSED_BY_POLICY)
+        time.sleep(0.5)
+
+    monkeypatch.setattr(nm_utils, "ASK_AGAIN", 0.3)
+    fake.live, fake.live_ending, fake.meanwhile = [""], "success", answers
+    assert both.connect(WIRED, MACHINE, after_refusal=True) is True
+    assert asked == []
+
+
+@pytest.mark.parametrize("case", ["no refusal", "Wi-Fi", "no journal"])
+def test_where_nobody_is_asked_again(fake, wifi_too, asked, monkeypatch, case):
+    if case == "no journal":  # nothing would say when to stop
+        wifi_too._supplicant_feed = lambda since: nullcontext(())
+        monkeypatch.setattr(nm_utils, "ASK_AGAIN", 0.1)
+    target = WIFI if case == "Wi-Fi" else WIRED  # an access point asks by itself when the PC joins it
+    fake.live, fake.live_ending, fake.meanwhile = [""], "success", lambda: time.sleep(0.25)
+    assert wifi_too.connect(target, MACHINE, after_refusal=case != "no refusal") is True
+    assert asked == []
 
 
 def test_the_machines_login_isnt_cut_short(fake, both):

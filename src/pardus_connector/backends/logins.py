@@ -15,6 +15,7 @@ that too.
 wpa_supplicant 2.10 ignores a refusal that comes after the TLS handshake, and calls the login a success when the switch
 then says nothing for 60 seconds (#150). NetworkManager believes that. The signal comes for each answer of the network,
 so the last one counts: after a refusal, no login has worked, whatever NetworkManager and wpa_supplicant say.
+The backend also ends a person's login with it (#153).
 
 A cable that a Group Policy sets up may work without a login (Q108). NetworkManager then goes on when nobody has let
 the PC in for a while, refused or not, so for such a cable an address says nothing about the login. wpa_supplicant knows.
@@ -28,7 +29,8 @@ Results are kept in memory: after a restart, a profile has none until its next l
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 
@@ -61,6 +63,8 @@ class Logins:
         self._lock = threading.Lock()
         self._failures: dict[str, _Failure] = {}
         self._refusals: dict[str, _Failure] = {}  # the network's last answer, which NetworkManager may not know of
+        # Whom to tell that the network refused a login, and the refusal that was known before that login.
+        self._waiting: dict[str, tuple[Callable[[str], None], _Failure | None]] = {}
 
     def failed(self, uid: str, reason: str, refused: bool = False) -> _Failure:
         failure = _Failure(reason, refused)
@@ -108,6 +112,26 @@ class Logins:
         with self._lock:
             refusal = self._refusals.get(uid)
             return None if refusal is None or refusal.let_in else refusal.reason or utils.REFUSED
+
+    @contextmanager
+    def telling(self, uid: str, tell: Callable[[str], None]) -> Iterator[None]:
+        """Meanwhile, call ``tell`` with the reason when the network refuses the profile, if no login of the connection worked."""
+        with self._lock:
+            self._waiting[uid] = tell, self._refusals.get(uid)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._waiting.pop(uid, None)
+
+    def explained(self, uid: str, refusal: _Failure) -> None:
+        """As much is known about a refusal as can be. Tell it to whoever waits for that, if it is still the last answer."""
+        with self._lock:
+            tell, before = self._waiting.get(uid, (None, None))
+            counts = self._refusals.get(uid) is refusal and refusal is not before and not refusal.let_in
+            reason = refusal.reason or utils.REFUSED
+        if tell is not None and counts:
+            tell(reason)
 
     def forget(self, uid: str) -> None:
         """Drop a result that no longer counts, because the profile changed or is gone."""
@@ -303,16 +327,17 @@ class LoginWatcher:
                 attempt.let_in = attempt.let_in or not refused
                 attempt.refusal = self._logins.answered(attempt.uid, refused, attempt.let_in)
                 if attempt.refusal is not None:
-                    self._in_background(partial(self._explain, interface, attempt.refusal, since, attempt.answered))
+                    self._in_background(partial(self._explain, interface, attempt.uid, attempt.refusal, since, attempt.answered))
                     self._changed()
                 elif self._states.get(device, 0) in utils.DEVICE_LET_IN:
                     self._logins.worked(attempt.uid)  # NetworkManager was faster
 
-    def _explain(self, interface: str, refused: _Failure, since: float, ended: float) -> None:
+    def _explain(self, interface: str, uid: str, refused: _Failure, since: float, ended: float) -> None:
         """Fill in why the network refused a login. Later, wpa_supplicant may say that it worked (#150)."""
         reason = refusal(self._supplicant_log(since, ended).split("\n"), interface, ended=True)
         if reason is not None:
             self._logins.explain(refused, reason, refuses_us(reason))
+        self._logins.explained(uid, refused)
 
     def _refusal(self, interface: str, attempt: _Attempt, ended: float) -> str | None:
         """Why the network refused the last login, or ``None`` if it didn't."""

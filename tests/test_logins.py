@@ -622,6 +622,62 @@ def test_without_busctl_it_isnt_known(monkeypatch):
     assert supplicant.is_logged_in("eno1") is None
 
 
+# --- making wpa_supplicant ask the switch again (Q112) ---------------------------------------------------
+
+
+@pytest.fixture
+def busctl(monkeypatch):
+    """wpa_supplicant's D-Bus interface: its answers by method or property, and what it was told to do."""
+    bus = SimpleNamespace(state="associated", failing=(), told=[])
+
+    def run(command):
+        name = command[-1]
+        if "GetInterface" in command:
+            return supplicant.Result(0, '{"type":"o","data":["/fi/w1/wpa_supplicant1/Interfaces/3"]}', "")
+        if name == "State":
+            return supplicant.Result(0, f'{{"type":"s","data":"{bus.state}"}}', "")
+        assert command[:-1] == ["busctl", "call", "fi.w1.wpa_supplicant1", "/fi/w1/wpa_supplicant1/Interfaces/3", "fi.w1.wpa_supplicant1.Interface"]
+        bus.told.append(name)
+        return supplicant.Result(1, "", "Call failed: no\n") if name in bus.failing else supplicant.Result(0, "", "")
+
+    monkeypatch.setattr(supplicant, "run_command", run)
+    return bus
+
+
+def test_wpa_supplicant_begins_the_login_anew(busctl, caplog):
+    supplicant.ask_again("eno1")
+    assert busctl.told == ["EAPLogoff", "EAPLogon"] and caplog.text == ""
+
+
+@pytest.mark.parametrize("failing", ["EAPLogoff", "EAPLogon"])
+def test_a_logoff_is_always_followed_by_a_logon(busctl, caplog, failing):
+    busctl.failing = (failing,)
+    supplicant.ask_again("eno1")
+    assert busctl.told == ["EAPLogoff", "EAPLogon"]
+    assert f"can't make wpa_supplicant ask again on eno1: {failing}: Call failed: no" in caplog.text
+
+
+def test_a_login_that_has_worked_isnt_begun_anew(busctl):
+    busctl.state = "completed"
+    supplicant.ask_again("eno1")
+    assert busctl.told == []
+
+
+def test_without_wpa_supplicant_or_busctl_nothing_is_asked(monkeypatch):
+    commands = []
+
+    def run(command):
+        commands.append(command)
+        if len(commands) == 2:
+            raise FileNotFoundError("busctl")
+        return supplicant.Result(1, "", "Call failed")
+
+    monkeypatch.setattr(supplicant, "run_command", run)
+    supplicant.ask_again("eno1")
+    supplicant.ask_again("eno1")
+    assert len(commands) == 2
+
+
 # --- a login that NetworkManager lets go on for ever (#129) ----------------------------------------------------
 
 
@@ -772,3 +828,66 @@ def test_looking_later(monkeypatch):
     monkeypatch.setattr(logins_module.threading, "Timer", Timer)
     logins_module._later(5, print)
     assert timers[0][:2] == (5, print)
+
+
+# --- who waits for a login's end is told of a refusal (#153) --------------------------------------------------
+
+
+def test_a_refusal_is_told_with_its_reason(nm, logins, journal):
+    told = []
+    journal.text = HANDSHAKE
+    with logins.telling(OURS, told.append):
+        nm.connect(OURS)
+        nm.watcher.login_ended("eno1", refused=True)
+        assert told == [utils.NO_SUCCESS]
+        journal.text = WRONG_SERVER
+        nm.watcher.login_ended("eno1", refused=True)
+        assert told[1:] == [f"{utils.SERVER_NOT_ACCEPTED} (Domain mismatch)"]
+        journal.text = ""
+        nm.watcher.login_ended("eno1", refused=True)
+        assert told[2:] == [utils.REFUSED]
+    nm.watcher.login_ended("eno1", refused=True)
+    assert len(told) == 3  # nobody waits any more
+
+
+def test_only_a_refusal_that_still_counts_is_told(nm, logins, journal):
+    """Reading the journal takes a moment, and the next login may be running by then."""
+    told, works = [], []
+    nm.watcher._in_background = works.append
+    journal.text = HANDSHAKE
+    with logins.telling(OURS, told.append):
+        nm.connect(OURS)
+        nm.watcher.login_ended("eno1", refused=True)
+        nm.connect(OURS)
+        for work in works:
+            work()
+        assert told == []
+        nm.connect(DEFAULT)
+        nm.watcher.login_ended("eno1", refused=True)
+        works.pop()()
+        assert told == []  # another profile's
+
+
+def test_a_refusal_after_a_login_that_worked_isnt_told(nm, logins, journal):
+    told = []
+    with logins.telling(OURS, told.append):
+        nm.connect(OURS)
+        nm.watcher.login_ended("eno1", refused=False)
+        nm.watcher.login_ended("eno1", refused=True)
+    assert told == [] and logins.refused_again(OURS)
+
+
+def test_an_earlier_refusal_doesnt_end_a_new_login(nm, logins, journal):
+    """Its reason may come when the next login has been asked for, but NetworkManager hasn't begun with it."""
+    told, works = [], []
+    nm.watcher._in_background = works.append
+    journal.text = HANDSHAKE
+    nm.connect(OURS)
+    nm.watcher.login_ended("eno1", refused=True)
+    with logins.telling(OURS, told.append):
+        works.pop()()
+        assert told == []
+        nm.connect(OURS)
+        nm.watcher.login_ended("eno1", refused=True)
+        works.pop()()
+        assert told == [utils.NO_SUCCESS]

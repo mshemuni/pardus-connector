@@ -235,7 +235,7 @@ class Switcher:
         if person is not None:
             attempt = _Attempt(person.session, profile.target, profile.owner)
             self._failures.add(attempt, refused=isinstance(error, AuthenticationFailed))
-        return self._go_back(profile.target)
+        return self._go_back(profile.target, after_refusal=isinstance(error, AuthenticationFailed))
 
     def _say_what_to_do(self, profile: Profile, error: PardusConnectorError) -> None:
         """Log what the user can do about a refusal, such as give a new password (Q68, Q70, #81).
@@ -295,14 +295,14 @@ class Switcher:
         else:
             self._failures.forget(profile.target, profile.owner)
 
-    def _go_back(self, target: Target) -> bool:
+    def _go_back(self, target: Target, after_refusal: bool = False) -> bool:
         """Use the machine's connection. Return whether that works. Never raises."""
         machine = _machines(self._stored(target))
         if machine is None:
             log.error("%s: there is no machine profile to go back to", target)
             return False
         try:
-            return self._state(machine) is State.CONNECTED or self._backend.connect(target, machine.owner)
+            return self._state(machine) is State.CONNECTED or self._backend.connect(target, machine.owner, after_refusal)
         except PardusConnectorError as error:
             log.error("%s: the machine's connection failed too: %s", target, error)
             return False

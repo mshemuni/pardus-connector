@@ -129,8 +129,9 @@ class FakeBackend(Backend):
         self.calls.append(("checks_private_files",))
         return self.checked_files
 
-    def connect(self, target, owner):
+    def connect(self, target, owner, after_refusal=False):
         self.calls.append(("connect", target, owner))
+        self.after_refusal = after_refusal
         assert (target, owner) in self.profiles
         if target in self.away:
             return False

@@ -50,12 +50,14 @@ from pardus_connector.backends.supplicant import (
     Result,
     SupplicantFeed,
     SupplicantLog,
+    ask_again,
     follow_supplicant_log,
     is_logged_in,
     read_supplicant_log,
     refusal,
     refuses_us,
     run_command,
+    was_asked,
 )
 from pardus_connector.backends.utils import Checker, Fixer, State, TargetKind
 from pardus_connector.backup import backup
@@ -204,6 +206,7 @@ class NetworkManager(Backend):
         logins: Logins | None = None,
         private_files: Callable[[], bool | None] = checks_private_files,
         logged_in: Callable[[str], bool | None] = is_logged_in,
+        ask_again: Callable[[str], None] = ask_again,
     ) -> None:
         if not Checker.is_cable_prefix(cable_prefix):
             raise ValueError(f"not a valid cable prefix: {cable_prefix!r}")
@@ -216,6 +219,7 @@ class NetworkManager(Backend):
         self._logins = logins if logins is not None else Logins()
         self._private_files = private_files
         self._logged_in = logged_in  # on a cable that is in use
+        self._ask_again = ask_again
 
     def checks_private_files(self) -> bool | None:
         return self._private_files()
@@ -335,8 +339,9 @@ class NetworkManager(Backend):
         log.info("updated the names in profile %s for %s", name, target)
         return True
 
-    def connect(self, target: Target, owner: Owner) -> bool:
-        return self._activate(target, owner, self.profile_uuid(target, owner), self.profile_name(target, owner))
+    def connect(self, target: Target, owner: Owner, after_refusal: bool = False) -> bool:
+        uid, name = self.profile_uuid(target, owner), self.profile_name(target, owner)
+        return self._activate(target, owner, uid, name, after_refusal)
 
     def disconnect(self, target: Target, owner: Owner) -> None:
         uid = self.profile_uuid(target, owner)
@@ -696,7 +701,7 @@ class NetworkManager(Backend):
 
     # --- connecting ----------------------------------------------------------------
 
-    def _activate(self, target: Target, owner: Owner, uid: str, name: str) -> bool:
+    def _activate(self, target: Target, owner: Owner, uid: str, name: str, after_refusal: bool = False) -> bool:
         """Connect with the profile, if its target is available. Return whether it is. Raise the 802.1X error if it fails."""
         device = self._available_device(target)
         if device is None:
@@ -708,6 +713,8 @@ class NetworkManager(Backend):
         refused = None
         if owner.scope is Scope.USER:
             result, refused = self._run_until_refused(command, uid, device, start)
+        elif after_refusal and target.kind is TargetKind.WIRED:
+            result = self._run_asking_again(command, device, start)
         else:
             result = self._run(command, None)
         seconds, ended = time.monotonic() - started, time.time()
@@ -757,20 +764,25 @@ class NetworkManager(Backend):
     def _run_until_refused(self, command: list[str], uid: str, device: str, since: float) -> tuple[Result, str | None]:
         """Run ``command``, which connects a user's profile, but end that login at the first refusal.
 
-        Return its result, and why the login was refused if it was ended for that.
+        wpa_supplicant's messages tell of it, and ``LoginWatcher``, which also hears a refused certificate (#153).
+        Return the command's result, and why the login was refused if it was ended for that.
         """
         ending, over, refused = threading.Lock(), False, None
 
-        def watch(messages: Iterable[str]) -> None:
+        def end(reason: str) -> None:
             nonlocal refused
-            reason = refusal(messages, device)
             with ending:
                 # It may be over by now, and then the next connection must be left alone.
-                if reason is not None and not over:
+                if refused is None and not over:
                     if self._run(["connection", "down", "uuid", uid], None).returncode == 0:
                         refused = reason
 
-        with self._supplicant_feed(since) as messages:
+        def watch(messages: Iterable[str]) -> None:
+            reason = refusal(messages, device)
+            if reason is not None:
+                end(reason)
+
+        with self._logins.telling(uid, end), self._supplicant_feed(since) as messages:
             watcher = threading.Thread(target=watch, args=(messages,), name="refusal", daemon=True)
             watcher.start()
             try:
@@ -780,3 +792,38 @@ class NetworkManager(Backend):
                     over = True
         watcher.join()  # the messages have ended with the block
         return result, refused
+
+    def _run_asking_again(self, command: list[str], device: str, since: float) -> Result:
+        """Run ``command``, which connects the machine's profile, and ask for the login every few seconds meanwhile (Q112).
+
+        Only until the network answers, as each time the login begins anew. wpa_supplicant's messages tell of the
+        answer. If they can't be read, nothing is asked.
+        """
+        over = threading.Event()
+
+        def watch(messages: Iterable[str]) -> None:
+            was_asked(messages, device)
+            over.set()
+
+        def ask() -> None:
+            first = True
+            while not over.wait(utils.ASK_AGAIN):
+                if first:
+                    log.info("%s: the network doesn't answer after it refused a login, so it is asked again every %d seconds", device, utils.ASK_AGAIN)  # fmt: skip
+                first = False
+                self._ask_again(device)
+
+        with self._supplicant_feed(since) as messages:
+            threads = [
+                threading.Thread(target=watch, args=(messages,), name="answer", daemon=True),
+                threading.Thread(target=ask, name="asking", daemon=True),
+            ]
+            for thread in threads:
+                thread.start()
+            try:
+                result = self._run(command, None)
+            finally:
+                over.set()
+        for thread in threads:
+            thread.join()  # nothing must be asked once somebody else may connect
+        return result

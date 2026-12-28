@@ -49,6 +49,11 @@ pardus-connector (0.3.0) unstable; urgency=medium
     login that worked. So a refused new certificate counted as accepted, and
     the one before it didn't come back. `pardus-connector status` now names a
     refusal at once, not after 75 seconds.
+  * End a user's login as soon as the network refuses their certificate
+    (#153). Until now the PC had no network for 45 to 60 seconds before it
+    went back to the machine's connection. On a cable it then asks for the
+    machine's login every 5 seconds until the switch answers, also after a
+    refused password. A switch ignores a PC for a while after a refusal.
   * The CA's host and the domain controller must be names, not IP addresses,
     in a profile that is created or changed (#128).
   * Refuse a CA certificate file that holds no certificate when a profile is

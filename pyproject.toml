@@ -25,7 +25,7 @@ dependencies = ["cryptography>=43", "click>=8.1"]
 [project.scripts]
 pardus-connector = "pardus_connector.cli.__main__:main"
 # `pardus-connector gui` also needs GTK 4.12 or later (gir1.2-gtk-4.0). `pardus-connector tui` needs Textual, from the extra
-# "tui", and polkit's library (gir1.2-polkit-1.0). In Debian, all of it is in the package pardus-connector-all (#158).
+# "tui", and polkit's library (gir1.2-polkit-1.0). In Debian, all of it is in the package pardus-connector (#158).
 
 # pardus-connector's own connectors are found the same way as third-party ones (todo.md 2.5).
 # The name on the left must match the connector's `name`.

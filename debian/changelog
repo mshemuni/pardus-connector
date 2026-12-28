@@ -29,10 +29,9 @@ pardus-connector (0.3.0) unstable; urgency=medium
   * New: `pardus-connector tui` (#119), the same in a terminal, for PCs without
     a desktop and over SSH. Where no desktop can ask for a password, it asks
     for it itself.
-  * The package is called pardus-connector-all now, and has everything (#158).
-    It replaces pardus-connector 0.2.0 and pact, and keeps the profiles, the
-    settings, the certificates and the connection in use. Purging the old
-    package afterwards deletes nothing. The empty package pact is gone.
+  * This one package has everything, so it needs GTK 4 and Textual now (#158).
+    The released file is called pardus-connector-all_0.3.0_all.deb. The empty
+    package pact is gone.
   * A guide for writing connectors, in English and Turkish, with an example
     package (#122). Connectors from other packages can now use the login to the
     PC as domain-login does, and the service restarts by itself when such a

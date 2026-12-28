@@ -1,16 +1,8 @@
 #!/bin/sh
-# Installed for the first time, it takes over what an earlier package left: pardus-connector 0.2.0 (#158), or pact 0.1.0 (#100).
+# Installed for the first time, pardus-connector takes over what pact 0.1.0 left: that was its name until 0.2.0 (#100).
 set -e
 
-earlier=$(dpkg-query --showformat='${Version}' --show pardus-connector 2>/dev/null || true)
-if [ "$1" = "configure" ] && [ -n "$earlier" ] && dpkg --compare-versions "$earlier" lt "0.3.0~"; then
-	# Its files are in the same places, so nothing has to be moved. But its script for purging is still there, and would
-	# delete the profiles and connections that this package uses now.
-	script=$(dpkg-query --control-path pardus-connector postrm 2>/dev/null || true)
-	case "$script" in
-		*/pardus-connector.postrm) rm -f "$script" ;;
-	esac
-elif [ "$1" = "configure" ] && [ -z "$2" ]; then
+if [ "$1" = "configure" ] && dpkg --compare-versions "$2" lt "0.2.0~"; then
 	# Upgrading pact leaves its daemon running, and it must not use its files while they are moved. The
 	# connections stay up without it. On a PC without pact there is nothing to stop, and nothing to take over.
 	if [ -d /run/systemd/system ]; then

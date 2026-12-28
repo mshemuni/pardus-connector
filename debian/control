@@ -27,7 +27,7 @@ Vcs-Browser: https://github.com/mshemuni/pardus-connector
 Vcs-Git: https://github.com/mshemuni/pardus-connector.git
 Rules-Requires-Root: no
 
-Package: pardus-connector-all
+Package: pardus-connector
 Architecture: all
 Depends:
  acl,
@@ -58,17 +58,13 @@ Suggests:
  samba-common-bin,
  sssd-tools,
  strongswan-pki,
-Provides:
- pardus-connector (= ${binary:Version}),
 Conflicts:
  pardus-8021x,
- pardus-connector,
 Breaks:
  pact (<< 0.2.0~),
 Replaces:
  pact (<< 0.2.0~),
- pardus-connector,
-Description: 802.1X network authentication for Pardus - all in one package
+Description: 802.1X network authentication for Pardus
  pardus-connector manages 802.1X authentication on cable and Wi-Fi, for the
  machine and for its users, through NetworkManager. A daemon on the system bus
  keeps the profiles and connects them; polkit decides who may change which
@@ -86,5 +82,5 @@ Description: 802.1X network authentication for Pardus - all in one package
  This package has the daemon, the connectors that come with it, and the command
  pardus-connector. "pardus-connector gui" opens a window for the profiles, and
  "pardus-connector tui" shows them in a terminal, for PCs without a desktop and
- for work over SSH. It replaces the package pardus-connector 0.2.0 and pact.
- Packages with only a part of it are planned.
+ for work over SSH. Until version 0.2.0 it was called pact. Packages with only
+ a part of it are planned.

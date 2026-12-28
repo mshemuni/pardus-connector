@@ -108,7 +108,7 @@ def test_the_example_depends_on_this_version():
 
 
 def test_the_examples_package_says_that_it_brings_connectors():
-    ours = (ROOT / "debian" / "pardus-connector-all.triggers").read_text().split("\n")
+    ours = (ROOT / "debian" / "pardus-connector.triggers").read_text().split("\n")
     theirs = (EXAMPLE / "debian" / "pardus-connector-campus.triggers").read_text().split("\n")
     (listens,) = [line.split()[1] for line in ours if line.startswith("interest")]
     (says,) = [line.split()[1] for line in theirs if line.startswith("activate")]

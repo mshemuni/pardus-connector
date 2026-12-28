@@ -87,12 +87,6 @@ sys.exit(1 if failed else 0)
 PYTHON
 }
 
-# If the service is still there, another package has brought it, such as a later one with another name (#158). Then all of
-# this belongs to that one.
-if [ "$1" = "purge" ] && [ -e /usr/lib/systemd/system/pardus-connector.service ]; then
-	exit 0
-fi
-
 if [ "$1" = "purge" ]; then
 	delete_connections
 	rm -rf /etc/pardus-connector /var/lib/pardus-connector /run/pardus-connector /run/pardus-connector-users

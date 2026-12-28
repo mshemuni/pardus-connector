@@ -2,7 +2,7 @@
 
 export PYBUILD_NAME = pardus-connector
 # The only package. It has the service, the command, the window and the terminal view (#158).
-ROOT = debian/pardus-connector-all
+ROOT = debian/pardus-connector
 export PYBUILD_DESTDIR = $(ROOT)
 # The tests read po/ and src/ next to them, and import pardus-connector from the build directory.
 export PYBUILD_TEST_ARGS = {dir}/tests
@@ -24,7 +24,7 @@ override_dh_auto_install:
 	_PARDUS_CONNECTOR_COMPLETE=bash_source PYTHONPATH=$(SITE) python3 -m pardus_connector.cli > $(ROOT)/usr/share/bash-completion/completions/pardus-connector
 	_PARDUS_CONNECTOR_COMPLETE=zsh_source PYTHONPATH=$(SITE) python3 -m pardus_connector.cli > $(ROOT)/usr/share/zsh/vendor-completions/_pardus-connector
 	_PARDUS_CONNECTOR_COMPLETE=fish_source PYTHONPATH=$(SITE) python3 -m pardus_connector.cli > $(ROOT)/usr/share/fish/vendor_completions.d/pardus-connector.fish
-	find debian/pardus-connector-all -name __pycache__ -prune -exec rm -rf {} +
+	find debian/pardus-connector -name __pycache__ -prune -exec rm -rf {} +
 
 # The daemon is started at once and restarted after an upgrade; its connections stay up meanwhile.
 # The timer starts pardus-connector-renew.service, and the daemon pardus-connector-samba-password.service; neither

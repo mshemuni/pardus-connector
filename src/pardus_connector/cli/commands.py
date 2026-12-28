@@ -657,7 +657,7 @@ def _looked_up(app: App, info: ConnectorInfo, settings: Mapping[str, object], ye
         option, options = f"--{choice.open.replace('_', '-')}", ", ".join(map(shlex.quote, choice.options))
         raise click.UsageError(app.text(N_("Active Directory has more than one that fits; choose with {option}: {options}. `pardus-connector certificate authorities` shows them."), option=option, options=options))  # fmt: skip
     if choice.authority is None:
-        app.say(N_("Active Directory lists no CA that fits, or this PC may not see it. `pardus-connector certificate authorities --all` shows what there is."), err=True)  # fmt: skip
+        app.echo(authorities.nothing(app.texts, choice), err=True)
         return {}
     app.say(N_("Found in Active Directory, at {controller}:"), controller=directory.controller)
     for line in authorities.found(app.texts, info, choice):

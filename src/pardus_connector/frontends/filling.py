@@ -325,7 +325,7 @@ class Filling:
             options = [(None, _(N_("Choose one…"))), *((each, each) for each in choice.options)]
             lookup = replace(lookup, name=name, options=options, help=_(N_("Active Directory has more than one that fits.")))
         elif choice.authority is None:
-            lookup = replace(lookup, text=_(N_("Active Directory lists no CA that fits, or this PC may not see it. `pardus-connector certificate authorities --all` shows what there is.")))  # fmt: skip
+            lookup = replace(lookup, text=Fixer.to_printable(authorities.nothing(self._texts, choice)))
         elif "template" in choice.settings:
             lookup = replace(lookup, text=_(N_("Whether this PC may use the template is only known for sure when it asks the CA.")))
         self._view.show_lookup(lookup)

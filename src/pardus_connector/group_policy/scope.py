@@ -12,12 +12,12 @@ Samba that is set up, which a PC that joined with SSSD doesn't have (#125).
 import dataclasses
 import logging
 import struct
-import uuid
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 
 from pardus_connector.backends.utils import TargetKind
 from pardus_connector.enrollment.kerberos import Account, Entry, Runner, read_computer, read_entries, run_tool
+from pardus_connector.enrollment.permissions import Identity, has_right, read_identity
 from pardus_connector.enrollment.utils import LDAP_FILTER_ESCAPES
 from pardus_connector.errors import CommandFailed, DirectoryNotRead
 from pardus_connector.group_policy import utils
@@ -49,6 +49,7 @@ class Scope:
     computer: str  # where its account is
     site: str | None  # empty without one, None if the domain controller didn't tell
     policies: tuple[GroupPolicy, ...]  # the strongest first, then those that inheritance leaves out
+    identity: Identity = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -68,14 +69,7 @@ def read_scope(account: Account, domain: str, configuration: str, controller: st
     computer = read_computer(account, controller, cache, run)
     if computer is None:
         raise DirectoryNotRead(controller=controller, reason=f"it has no computer account named {account.name}")
-    (entry, *_) = [
-        *read_entries(computer.dn, "(objectClass=*)", ["objectSid", "tokenGroups"], controller, cache, run, scope="base"),
-        Entry({}),
-    ]
-    groups = entry.values("tokenGroups")
-    if not groups or not entry.values("objectSid"):  # every computer is in one at least
-        raise DirectoryNotRead(controller=controller, reason=f"it doesn't tell which groups {account.name} is in")
-    members = {*groups, *entry.values("objectSid"), *utils.WELL_KNOWN_GROUPS}
+    identity = read_identity(account.name, computer.dn, controller, cache, run)
 
     site = _read_site(account, controller, cache, run)
     places = Fixer.to_places(computer.dn)
@@ -85,9 +79,9 @@ def read_scope(account: Account, domain: str, configuration: str, controller: st
     found = _read_policies(domain, {link.policy for link in links}, controller, cache, run)
     policies: dict[str, GroupPolicy] = {}
     for link in links:
-        policy = _policy(link, domain, found.get(link.policy.lower()), members)
+        policy = _policy(link, domain, found.get(link.policy.lower()), identity)
         policies.setdefault(policy.dn.lower(), policy)  # linked twice, the stronger link counts
-    return Scope(computer.dn, site, tuple(policies.values()))
+    return Scope(computer.dn, site, tuple(policies.values()), identity)
 
 
 def _read_links(places: Iterable[str], controller: str, cache: str, run: Runner) -> list[list[_Link]]:
@@ -136,7 +130,7 @@ def _name_in(dn: str, base: str) -> str:
     return name[3:] if rest.lower() == base.lower() and name.upper().startswith("CN=") else ""
 
 
-def _policy(link: _Link, domain: str, entry: Entry | None, members: Collection[bytes]) -> GroupPolicy:
+def _policy(link: _Link, domain: str, entry: Entry | None, identity: Identity) -> GroupPolicy:
     guid = link.policy.partition(",")[0].partition("=")[2]
     policy = GroupPolicy(guid, guid, link.place, link.enforced, dn=link.policy)
     if not _name_in(link.policy, utils.POLICIES.format(domain=domain)):
@@ -147,82 +141,24 @@ def _policy(link: _Link, domain: str, entry: Entry | None, members: Collection[b
     kinds = {TargetKind.WIRED: utils.WIRED_EXTENSION, TargetKind.WIFI: utils.WIRELESS_EXTENSION}
     return dataclasses.replace(
         policy, name=entry.text("displayName") or guid, filtered=bool(entry.text("gPCWQLFilter").strip()),
-        reason=Reason.BLOCKED if link.blocked else _reason(entry, members),
+        reason=Reason.BLOCKED if link.blocked else _reason(entry, identity),
         kinds=tuple(kind for kind, extension in kinds.items() if extension in extensions),
         path=entry.text("gPCFileSysPath"), has_registry=utils.REGISTRY_EXTENSION in extensions,
     )  # fmt: skip
 
 
-def _reason(entry: Entry, members: Collection[bytes]) -> Reason | None:
+def _reason(entry: Entry, identity: Identity) -> Reason | None:
     """Why the policy isn't meant for this PC (MS-GPOL 3.2.5.1.6). ``None`` if it is."""
     if entry.number("flags") & utils.COMPUTER_PART_DISABLED or entry.number("gPCFunctionalityVersion") != utils.FUNCTIONALITY_VERSION:
         return Reason.DISABLED
     if not entry.number("versionNumber") & utils.COMPUTER_VERSION:  # counted up with every change
         return Reason.EMPTY
     try:
-        return None if may_apply(b"".join(entry.values("nTSecurityDescriptor")[:1]), members) else Reason.NOT_ALLOWED
+        descriptor = b"".join(entry.values("nTSecurityDescriptor")[:1])
+        return None if has_right(descriptor, utils.APPLY_GROUP_POLICY, identity.machine) else Reason.NOT_ALLOWED
     except ValueError as error:
         log.warning("the permissions of the Group Policy %r can't be understood: %s", entry.text("displayName"), error)
         return Reason.UNCLEAR
-
-
-def may_apply(descriptor: bytes, members: Collection[bytes]) -> bool:
-    """Whether an account has the right "Apply Group Policy", by its and its groups' security identifiers (SIDs).
-
-    As in every permission list of Windows, the first entry about it decides,
-    and without one it hasn't. Raises ``ValueError`` if that can't be told.
-    """
-    right = uuid.UUID(utils.APPLY_GROUP_POLICY).bytes_le
-    for each in _permissions(descriptor):
-        if each.flags & utils.INHERIT_ONLY or each.who not in members:
-            continue
-        if each.kind in utils.OTHER_ENTRIES:
-            raise ValueError("it has an entry with a condition")
-        if each.mask & utils.CONTROL_ACCESS and each.right in (None, right):
-            return each.kind in utils.ALLOWING_ENTRIES
-    return False
-
-
-@dataclass(frozen=True)
-class _Permission:
-    kind: int
-    flags: int
-    mask: int
-    right: bytes | None  # None for every right in the mask
-    who: bytes
-
-
-def _permissions(descriptor: bytes) -> list[_Permission]:
-    """The entries of a security descriptor's permission list (MS-DTYP 2.4.4 to 2.4.6). Raises ``ValueError``.
-
-    impacket can read it too, but it never runs in the daemon itself.
-    """
-    permissions = []
-    try:
-        control, start = struct.unpack_from("<H12xI", descriptor, 2)
-        if not control & utils.HAS_PERMISSIONS or not start:
-            raise ValueError("there is no permission list")
-        size, count = struct.unpack_from("<HH", descriptor, start + 2)
-        end, offset = start + size, start + 8
-        for _ in range(count):
-            kind, flags, length, mask = struct.unpack_from("<BBHI", descriptor, offset)
-            position, offset = offset + 8, offset + length
-            right = None
-            if kind in utils.RIGHT_ENTRIES:
-                (present,) = struct.unpack_from("<I", descriptor, position)
-                position += 4
-                if present & utils.HAS_RIGHT:
-                    right = descriptor[position : position + 16]
-                position += 16 * (bool(present & utils.HAS_RIGHT) + bool(present & utils.HAS_HEIR))
-            elif kind not in (*utils.ALLOWING_ENTRIES, *utils.DENYING_ENTRIES, *utils.OTHER_ENTRIES):
-                raise ValueError(f"unknown kind of entry {kind}")
-            who_ends = position + 8 + 4 * descriptor[position + 1]
-            if not who_ends <= offset <= end <= len(descriptor):
-                raise ValueError("it is damaged")
-            permissions.append(_Permission(kind, flags, mask, right, descriptor[position:who_ends]))
-    except (struct.error, IndexError):
-        raise ValueError("it is damaged") from None
-    return permissions
 
 
 # --- the PC's site ----------------------------------------------------------------------------

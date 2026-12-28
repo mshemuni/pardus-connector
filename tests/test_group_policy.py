@@ -8,6 +8,7 @@ import pytest
 from conftest import DER, PEM, Authority
 from cryptography.hazmat.primitives import hashes
 from fake_policies import (
+    APPLY,
     AUTHENTICATED,
     CLIENT,
     COMPUTERS,
@@ -31,6 +32,7 @@ from fake_policies import (
     peap,
     permissions,
     registry,
+    sid,
     site_answer,
     spaced,
     tls,
@@ -46,12 +48,13 @@ from pardus_connector.daemon import wire
 from pardus_connector.enrollment import kerberos
 from pardus_connector.enrollment import utils as enrollment_utils
 from pardus_connector.enrollment.kerberos import Account
+from pardus_connector.enrollment.permissions import has_right
 from pardus_connector.errors import DirectoryNotRead, NoControllerAnswers
 from pardus_connector.group_policy import files, utils
 from pardus_connector.group_policy.networks import read_networks
 from pardus_connector.group_policy.reader import look_up
 from pardus_connector.group_policy.registry import read_registry
-from pardus_connector.group_policy.scope import may_apply, read_site_answer
+from pardus_connector.group_policy.scope import read_site_answer
 from pardus_connector.group_policy.utils import Fixer, Reason
 
 WIRED, WIFI = TargetKind.WIRED, TargetKind.WIFI
@@ -196,15 +199,15 @@ def test_damaged_permissions_never_let_a_policy_in(directory, look, descriptor):
 
 
 def test_an_empty_list_of_permissions_allows_nothing():
-    assert not may_apply(permissions(), {PC})
+    assert not has_right(permissions(), APPLY, {PC})
 
 
 def test_every_cut_of_a_permission_list_is_noticed():
     whole = permissions(ace(OTHERS, right=None), ace(PC))
-    assert may_apply(whole, {PC})
+    assert has_right(whole, APPLY, {PC})
     for length in range(len(whole)):
         with pytest.raises(ValueError):
-            may_apply(whole[:length], {PC})
+            has_right(whole[:length], APPLY, {PC})
 
 
 @pytest.mark.parametrize(
@@ -562,8 +565,8 @@ def sha1(ca):
     return ca.certificate.fingerprint(hashes.SHA1()).hex().upper()
 
 
-def enrollment_service(directory, ca, name="Example CA", templates=("Machine8021X", "User8021X")):
-    """A CA for certificates, with a template for machines and one for users."""
+def enrollment_service(directory, ca, name="Example CA", templates=("Machine8021X", "User8021X"), who=AUTHENTICATED):
+    """A CA for certificates, with a template for machines and one for users, which ``who`` may use."""
     keys = f"CN=Public Key Services,CN=Services,{CONFIGURATION}"
     directory.entries[f"CN={name},CN=Enrollment Services,{keys}"] = {
         "objectClass": "pKIEnrollmentService", "cn": name, "dNSHostName": "ca1.example.org", "cACertificate": der(ca),
@@ -572,7 +575,7 @@ def enrollment_service(directory, ca, name="Example CA", templates=("Machine8021
     for template, flags, subject in (("Machine8021X", 0x40, 0x08000000), ("User8021X", 0, 0x02000000)):
         directory.entries[f"CN={template},CN=Certificate Templates,{keys}"] = {
             "objectClass": "pKICertificateTemplate", "cn": template, "flags": flags, "msPKI-Certificate-Name-Flag": subject,
-            "pKIExtendedKeyUsage": CLIENT,
+            "pKIExtendedKeyUsage": CLIENT, "nTSecurityDescriptor": permissions(ace(who, right=enrollment_utils.ENROLL)),
         }  # fmt: skip
 
 
@@ -676,6 +679,22 @@ def test_a_forest_without_a_fitting_template(directory, look, ca):
     assert machine.problems == ()
     assert "Active Directory has nothing that fits for: " in said(user.problems)[0] and "template" in said(user.problems)[0]
     assert "[defaults domain-login]" in said(user.problems)[0]
+
+
+@pytest.mark.parametrize(("who", "machine_may", "users_may"), [(COMPUTERS, True, False), (NESTED, True, False), (OTHERS, False, False), (sid(21, 1, 2, 3, 513), False, True)])  # fmt: skip
+def test_a_template_for_others_isnt_planned(directory, look, ca, who, machine_may, users_may):
+    """Nobody is there to notice it, so the report says which one it is (#146)."""
+    enrollment_service(directory, ca, who=who)
+    directory.policy("cable", wired=lan(lan_profile(one_x(tls(validation(roots=[sha1(ca)])), "machineOrUser"))))
+    machine, user = look().networks[0].profiles
+    assert (machine.settings.get("template"), machine.problems == ()) == (("Machine8021X", True) if machine_may else (None, False))
+    assert (user.settings.get("template"), user.problems == ()) == (("User8021X", True) if users_may else (None, False))
+    if not machine_may:
+        assert said(machine.problems)[0].startswith("template: this PC may not use the certificate templates that fit: Machine8021X. ")
+    if not users_may:
+        assert said(user.problems)[0].startswith("template: not every user of the domain may use the certificate templates that fit: User8021X. ")
+    given = {"enrolled-certificate": {"template": "Machine8021X"}, "domain-login": {"template": "User8021X"}}
+    assert [each.problems for each in look(given).networks[0].profiles] == [(), ()]
 
 
 def test_nothing_is_asked_that_isnt_needed(directory, look, ca):

@@ -20,6 +20,7 @@ from pardus_connector.backends import Network, State, Status, Target
 from pardus_connector.client import CertificateInfo, Directory, ProfileInfo
 from pardus_connector.connectors import Problem, Scope
 from pardus_connector.enrollment.authorities import Authority, CaCertificate, Template
+from pardus_connector.enrollment.utils import Obstacle
 from pardus_connector.errors import AccessDenied, AuthenticationFailed, InvalidProfile, ServiceUnavailable
 from pardus_connector.frontends.texts import Texts
 from pardus_connector.profiles import Profile
@@ -842,6 +843,15 @@ def test_active_directory_cannot_be_asked(gui, client):
     client.directory = Directory("dc1.example.org")
     press(gui.window, editor.look_up)
     assert any("lists no CA that fits" in text for text in shown(editor))
+
+
+def test_only_templates_for_others(gui, client):
+    others = Template("Others", obstacles=(Obstacle.NOT_ALLOWED,))
+    gui = gui()
+    editor = open_form(gui, "from-ca")
+    client.directory = Directory("dc1.example.org", (Authority("ca1.example.org", "Example CA", templates=(others,)),))
+    press(gui.window, editor.look_up)
+    assert any("isn't allowed to use any certificate template that fits: Others." in text for text in shown(editor))
 
 
 # --- for everybody -------------------------------------------------------------------------------------------------------

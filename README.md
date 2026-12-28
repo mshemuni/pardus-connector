@@ -95,7 +95,8 @@ The PC must reach the domain and the CA when the profile is created. `pardus-con
 pardus-connector finds the CA, the certificate template and the domain controller in Active Directory, shows them, and asks before it stores them. `--yes` takes them without asking. The RADIUS server's name and its CA aren't in Active Directory, so they are always given.
 
 - What you give as an option comes first: `--ca-host`, `--ca-name`, `--template`, `--controller` and `--issuer` (the issuing CA's certificate, as a file). With all five, nothing is looked up.
-- If more than one CA or template fits, `create` lists them, and you choose with `--ca-name` or `--template`.
+- A template fits if it is for logging a computer in to a network and its permissions in Active Directory let this PC use it. With the templates of a new certificate server from Microsoft, that is only `Machine`. If a PC should use a template, give it or one of its groups the right "Enroll" there.
+- If more than one CA or template fits, `create` lists them, and you choose with `--ca-name` or `--template`. A template that you name is used even if it doesn't seem to fit; the CA decides.
 - The profile keeps what was found. If your organization moves its CA, look it up again with `sudo pardus-connector change office --clear ca_host --clear ca_name --clear template --clear controller --clear issuer`.
 
 This lists the CAs and their templates, and with `--all` also the templates that don't fit, with the reason:

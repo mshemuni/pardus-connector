@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: pardus-connector 0.3.0\n"
 "Report-Msgid-Bugs-To: https://github.com/mshemuni/pardus-connector/issues\n"
-"POT-Creation-Date: 2026-12-26 12:37+0300\n"
+"POT-Creation-Date: 2026-12-28 10:17+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -687,11 +687,6 @@ msgstr ""
 #: src/pardus_connector/cli/commands.py
 #, python-brace-format
 msgid "Active Directory has more than one that fits; choose with {option}: {options}. `pardus-connector certificate authorities` shows them."
-msgstr ""
-
-#: src/pardus_connector/cli/commands.py
-#: src/pardus_connector/frontends/filling.py
-msgid "Active Directory lists no CA that fits, or this PC may not see it. `pardus-connector certificate authorities --all` shows what there is."
 msgstr ""
 
 #: src/pardus_connector/cli/commands.py
@@ -1620,7 +1615,24 @@ msgid "a request needs somebody else's signature"
 msgstr ""
 
 #: src/pardus_connector/frontends/authorities.py
+msgid "this PC isn't allowed to use it"
+msgstr ""
+
+#: src/pardus_connector/frontends/authorities.py
+msgid "not every user of the domain is allowed to use it"
+msgstr ""
+
+#: src/pardus_connector/frontends/authorities.py
 msgid "Active Directory has no such template"
+msgstr ""
+
+#: src/pardus_connector/frontends/authorities.py
+#, python-brace-format
+msgid "This PC isn't allowed to use any certificate template that fits: {templates}. An administrator of the CA can provide one for it, or you can name another template yourself."
+msgstr ""
+
+#: src/pardus_connector/frontends/authorities.py
+msgid "Active Directory lists no CA that fits, or this PC may not see it. `pardus-connector certificate authorities --all` shows what there is."
 msgstr ""
 
 #: src/pardus_connector/frontends/authorities.py
@@ -1645,6 +1657,11 @@ msgstr ""
 #: src/pardus_connector/frontends/authorities.py
 #, python-brace-format
 msgid "Template: {template}"
+msgstr ""
+
+#: src/pardus_connector/frontends/authorities.py
+#, python-brace-format
+msgid "Template: this PC isn't allowed to use any that fits: {templates}"
 msgstr ""
 
 #: src/pardus_connector/frontends/authorities.py
@@ -2215,6 +2232,16 @@ msgstr ""
 #: src/pardus_connector/group_policy/reader.py
 #, python-brace-format
 msgid "more than one fits: {options}. The settings file on this PC can name one, in [defaults {connector}]"
+msgstr ""
+
+#: src/pardus_connector/group_policy/reader.py
+#, python-brace-format
+msgid "this PC may not use the certificate templates that fit: {templates}. An administrator of the CA can provide one for it, or the settings file on this PC can name another one, in [defaults {connector}]"
+msgstr ""
+
+#: src/pardus_connector/group_policy/reader.py
+#, python-brace-format
+msgid "not every user of the domain may use the certificate templates that fit: {templates}. The settings file on this PC can name one, in [defaults {connector}]"
 msgstr ""
 
 #: src/pardus_connector/group_policy/reader.py

@@ -40,6 +40,7 @@ class FakeCa(rpcrt.DCERPCServer):
         super().__init__()
         self.daemon = True
         self.addCallbacks(interface, "", {opnum: reply})
+        self._sock.listen()  # impacket does it in the thread, which may be too late for the client
         self.start()
 
     @property

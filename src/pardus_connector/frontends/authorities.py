@@ -23,6 +23,8 @@ _OBSTACLES = {
     Obstacle.NO_PRINCIPAL_NAME: N_("the certificate doesn't get the user's principal name (UPN) from Active Directory"),
     Obstacle.NO_DNS_NAME: N_("the certificate doesn't get this PC's DNS name from Active Directory"),
     Obstacle.NEEDS_SIGNATURE: N_("a request needs somebody else's signature"),
+    Obstacle.NOT_ALLOWED: N_("this PC isn't allowed to use it"),
+    Obstacle.NOT_FOR_EVERYONE: N_("not every user of the domain is allowed to use it"),
     Obstacle.UNKNOWN: N_("Active Directory has no such template"),
 }
 
@@ -54,6 +56,13 @@ def found(texts: Texts, connector: ConnectorInfo, choice: Choice) -> list[str]:
     return lines
 
 
+def nothing(texts: Texts, choice: Choice) -> str:
+    """What to say when there is no CA to choose."""
+    if choice.refused:
+        return texts.text(N_("This PC isn't allowed to use any certificate template that fits: {templates}. An administrator of the CA can provide one for it, or you can name another template yourself."), templates=", ".join(choice.refused))  # fmt: skip
+    return texts.text(N_("Active Directory lists no CA that fits, or this PC may not see it. `pardus-connector certificate authorities --all` shows what there is."))  # fmt: skip
+
+
 def certificate(texts: Texts, item: CaCertificate) -> str:
     """What to compare a CA's certificate by."""
     template = N_("{subject}, valid until {date}, SHA-256 {fingerprint}")
@@ -69,7 +78,10 @@ def authority(texts: Texts, item: Authority, everything: bool = False) -> tuple[
     if not item.certificates:
         lines.append(_(N_("Certificate: Active Directory has none that is valid today")))
     lines += [_(N_("Template: {template}"), template=_template(each)) for each in item.fitting]
-    if not item.fitting:
+    if not item.fitting and item.refused:
+        refused = ", ".join(map(_template, item.refused))
+        lines.append(_(N_("Template: this PC isn't allowed to use any that fits: {templates}"), templates=refused))
+    elif not item.fitting:
         lines.append(_(N_("Template: none is for logging a computer in to a network")))
     if everything:
         for each in item.templates:

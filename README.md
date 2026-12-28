@@ -80,6 +80,10 @@ pardus-connector create office --wired eno1 --connector user-password --identity
 pardus-connector status office
 ```
 
+With a profile for the machine itself (`--machine`), a cable is only used after a login. Where nothing asks for 802.1X, such as at home, the PC waits for as long as the cable is in, and has no network there. It doesn't take another connection by itself. You can choose one in the network menu until the cable is plugged in again, or delete the profile.
+
+Some switch ports let every PC in. If the network refuses the login there, the cable works all the same, and `status` says that the login was refused.
+
 On a machine that is joined to an Active Directory domain, pardus-connector can request the machine's certificate itself and renew it in time:
 
 ```bash
@@ -208,7 +212,7 @@ sudo pardus-connector policy update --dry-run
 - **When:** the policies are read when the PC starts, and then every 90 to 120 minutes, as on Windows. While the domain doesn't answer, everything stays as it is.
 - **A new PC** has to reach the domain once without 802.1X, for example at a port that doesn't ask for it: only then can it read the policy and get its certificate.
 - **Your own profiles:** where a policy sets up a network, its profiles are used. Those that somebody made for the same network are set aside, not deleted, and are used again once the policy is gone. Nobody can change or delete a policy's profile on the PC.
-- **Cable:** a policy for cable is for every socket, also that of a dock that is plugged in later. Where nothing asks for 802.1X, the cable works without a login after about 15 seconds, unless the policy says that there must be one. A fixed IP address of the socket stays.
+- **Cable:** a policy for cable is for every socket, also that of a dock that is plugged in later. Where nothing asks for 802.1X, the cable works without a login after about 15 seconds. If the policy says that there must be a login, the PC waits for one instead, and has no network there. A fixed IP address of the socket stays.
 - **Certificates:** if the policy wants a certificate, the PC requests it, unless a policy says that PCs don't request certificates by themselves. If Active Directory has only the PC's short name, pardus-connector corrects it for this.
 - **If the network refuses the policy's settings,** the PC goes back to what worked before. It tries them again when the policy changes, or with `sudo pardus-connector policy update`.
 - **What can't be used** changes nothing, for example a policy with a WMI filter, a hidden Wi-Fi network, or a trusted CA whose certificate can't be found. `pardus-connector check` says why.

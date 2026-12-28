@@ -17,7 +17,7 @@ from pardus_connector.backends import Network, Owner, State, Status, Target, sup
 from pardus_connector.backends.logins import Logins
 from pardus_connector.backends.networkmanager import NetworkManager
 from pardus_connector.backends.supplicant import Result, run_command
-from pardus_connector.backends.utils import LOGIN_REFUSED, NO_LOGIN
+from pardus_connector.backends.utils import LOGIN_REFUSED, NO_LOGIN, NO_SUCCESS, SERVER_NOT_ACCEPTED
 from pardus_connector.connectors import EapMethod, EapSettings, Login, Scope
 from pardus_connector.errors import AuthenticationFailed, AuthenticationTimeout, CommandFailed
 
@@ -116,6 +116,10 @@ class FakeNmcli:
         self.active[device] = uid
         self.devices[device][1:] = ["connected" if state.startswith("100") else "connecting", self.profile(uid)["connection.id"]]
         self.device_info[device] = {"GENERAL.STATE": state, "GENERAL.REASON": "0 (No reason given)"}
+
+    def wait_like_nm_1_52(self, supplicant_log="", state="50 (connecting (configuring))"):
+        """Make the next login go on for longer than nmcli waits, as without a time limit."""
+        self.up_results, self.up_seconds, self.supplicant_log, self.waiting_state = [3], 100, supplicant_log, state
 
     def fail_like_nm_1_52(self, supplicant_log, seconds=75):
         """Make the next connection fail as on Pardus 25, where the device's reason is already reset."""
@@ -245,6 +249,9 @@ class FakeNmcli:
                 if status == 0:
                     self.activate(dev, uid)
                     return ok
+                if status == 3:
+                    self.activate(dev, uid, self.waiting_state)
+                    return Result(3, "", "Error: Timeout expired (100 seconds)\n")
                 self.active.pop(dev, None)
                 self.devices[dev][1:] = ["disconnected", ""]
                 self.device_info[dev] = {"GENERAL.STATE": "30 (disconnected)", "GENERAL.REASON": self.fail_reason}
@@ -351,7 +358,7 @@ EXPECTED_8021X_TTLS = [
     "802-1x.private-key", "",
     "802-1x.password-flags", "0",
     "802-1x.private-key-password-flags", "4",
-    "802-1x.auth-timeout", "75",
+    "802-1x.auth-timeout", "2147483647",
 ]  # fmt: skip
 
 
@@ -822,9 +829,96 @@ def test_status_after_a_failed_login_and_after_one_that_works(fake, backend, log
 
 def test_status_when_networkmanager_missed_a_refusal(fake, backend, logins):
     backend.apply(WIRED, MACHINE, ttls())
-    logins.asked_again(backend.profile_uuid(WIRED, MACHINE), refused=True)
+    logins.answered(backend.profile_uuid(WIRED, MACHINE), refused=True)
     status = backend.status(WIRED, MACHINE)
     assert (status.state, status.refused) == (State.CONNECTED, True)
+
+
+# --- a refusal that wpa_supplicant takes for a success (#150) ----------------------------------------------------
+
+
+@pytest.fixture
+def refusing(backend, logins):
+    """The network refuses the next logins, as many as the list has reasons, and NetworkManager doesn't notice."""
+    reasons, run, uid = [], backend._run, backend.profile_uuid(WIRED, MACHINE)
+
+    def answer(args, stdin=None):
+        result = run(args, stdin)
+        if "up" in args:
+            reason = reasons.pop(0) if reasons else None
+            for owner in (MACHINE, POLICY):
+                logins.answered(backend.profile_uuid(WIRED, owner), reason is not None, let_in=False, reason=reason or "")
+        return result
+
+    backend._run = answer
+    return SimpleNamespace(reasons=reasons, uid=uid)
+
+
+def test_a_new_profile_that_is_refused_where_the_port_is_open(fake, backend, refusing, caplog):
+    refusing.reasons.append(NO_SUCCESS)
+    with pytest.raises(AuthenticationFailed) as caught:
+        backend.apply(WIRED, MACHINE, ttls())
+    assert caught.value.values["reason"] == NO_SUCCESS
+    assert "failed, but the cable works without it" in caplog.text and "connected eno1" not in caplog.text
+    status = backend.status(WIRED, MACHINE)
+    assert status == Status(State.CONNECTED, LOGIN_REFUSED, refused=True)
+    assert (status.has_used_login, status.is_logged_in, status.is_wrong) == (False, False, True)
+
+
+def test_the_previous_settings_come_back_after_it(fake, backend, refusing):
+    backend.apply(WIRED, MACHINE, ttls())
+    refusing.reasons.append(NO_SUCCESS)
+    with pytest.raises(AuthenticationFailed):
+        backend.apply(WIRED, MACHINE, ttls(identity="bob@example.org"))
+    assert fake.profile(refusing.uid)["802-1x.identity"] == "alice@example.org"
+    assert backend.status(WIRED, MACHINE) == Status(State.CONNECTED)
+
+
+@pytest.mark.parametrize(("result", "state"), [(3, "70 (connecting (getting IP configuration))"), (4, "")])
+def test_the_refusal_is_the_reason_where_no_address_comes(fake, backend, refusing, result, state):
+    fake.up_results, fake.waiting_state = [result], state
+    fake.fail_reason = "5 (IP configuration could not be reserved)"
+    refusing.reasons.append(NO_SUCCESS)
+    with pytest.raises(AuthenticationFailed) as caught:
+        backend.apply(WIRED, MACHINE, ttls())
+    assert caught.value.values["reason"] == NO_SUCCESS
+
+
+def test_a_cable_pulled_out_after_a_refusal(fake, backend, refusing):
+    backend.apply(WIRED, MACHINE, ttls())
+    fake.up_results, fake.fail_reason = [4], "40 (Carrier/link changed)"
+    refusing.reasons.append(NO_SUCCESS)
+    run = backend._run
+
+    def pulled(args, stdin=None):
+        result = run(args, stdin)
+        if "up" in args:
+            fake.devices["eno1"][1] = "unavailable"
+        return result
+
+    backend._run = pulled
+    assert backend.connect(WIRED, MACHINE) is False
+
+
+def test_a_cable_that_may_work_without_a_login_does(fake, backend, refusing):
+    """Also once wpa_supplicant says that the refused login worked."""
+    refusing.reasons.append(NO_SUCCESS)
+    backend._logged_in = {"eno1": True}.get
+    assert backend.apply(WIRED, POLICY, ttls(optional=True)) is True
+    assert backend.status(WIRED, POLICY) == Status(State.CONNECTED, LOGIN_REFUSED, refused=True)
+
+
+@pytest.mark.parametrize(
+    ("reason", "shown"), [(NO_SUCCESS, NO_SUCCESS), ("", "the login was refused"), (f"{SERVER_NOT_ACCEPTED} (x)", "")]
+)
+def test_status_tells_a_refusal_at_once_but_the_login_goes_on(fake, backend, logins, reason, shown):
+    """The machine's login has more than one try (Q61), so nothing follows from it yet."""
+    backend.apply(WIRED, MACHINE, ttls())
+    uid = backend.profile_uuid(WIRED, MACHINE)
+    fake.activate("eno1", uid, "50 (connecting (configuring))")
+    logins.answered(uid, True, let_in=False, reason=reason)
+    status = backend.status(WIRED, MACHINE)
+    assert status == Status(State.CONNECTING, shown, refused=False) and not status.is_wrong
 
 
 def test_status_failed_while_another_profile_is_in_use(fake, backend, logins):
@@ -1181,7 +1275,7 @@ def test_a_users_password_is_sent_only_once(fake, both):
     assert int(alice["802-1x.auth-timeout"]) < 60
     machine = fake.profile(both.profile_uuid(WIRED, MACHINE))
     assert "connection.auth-retries" not in machine
-    assert machine["802-1x.auth-timeout"] == "75"
+    assert machine["802-1x.auth-timeout"] == "2147483647"
 
 
 # --- a user's login ends at the first refusal (Q61, #48) ---
@@ -1586,7 +1680,7 @@ def test_a_policys_profile_is_another_one(fake, backend):
     assert backend.profile_name(WIFI, POLICY_USERS) == "Corp (users, group policy)"
     assert (mine["802-1x.identity"], policys["802-1x.identity"]) == ("alice@example.org", "pc1")
     assert (policys["802-1x.optional"], policys["802-1x.auth-timeout"]) == ("yes", "15")
-    assert "802-1x.optional" not in mine and mine["802-1x.auth-timeout"] == "75"
+    assert "802-1x.optional" not in mine and mine["802-1x.auth-timeout"] == "2147483647"
 
 
 def test_a_policy_names_no_user():
@@ -1598,7 +1692,7 @@ def test_a_policy_names_no_user():
 def test_an_enforced_policy_needs_a_login(fake, backend):
     backend.apply(WIRED, POLICY, ttls())
     props = fake.profile(backend.profile_uuid(WIRED, POLICY))
-    assert (props["802-1x.optional"], props["802-1x.auth-timeout"]) == ("no", "75")
+    assert (props["802-1x.optional"], props["802-1x.auth-timeout"]) == ("no", "2147483647")
 
 
 def test_wifi_never_works_without_a_login(fake, backend):
@@ -1622,6 +1716,71 @@ def test_a_profile_is_set_aside_and_used_again(fake, backend, backup_dir, owner,
 
     assert backend.set_aside(WIRED, owner, False) is (owner == MACHINE)
     assert fake.profile(uid)["connection.autoconnect"] == autoconnect
+
+
+@pytest.mark.parametrize(
+    ("target", "owner", "limit"),
+    [(WIRED, MACHINE, "2147483647"), (WIRED, ALICE, "45"), (WIFI, MACHINE, "75"), (WIFI, ALICE, "45")],
+)
+def test_only_the_pcs_login_on_a_cable_has_no_time_limit(fake, backend, target, owner, limit):
+    """After one, NetworkManager takes a connection without 802.1X and stays on it (#129)."""
+    backend.apply(target, owner, ttls())
+    assert fake.profile(backend.profile_uuid(target, owner))["802-1x.auth-timeout"] == limit
+
+
+def test_a_profile_from_an_earlier_version_loses_its_time_limit(fake, backend, backup_dir, caplog):
+    """When the daemon starts, and without connecting again."""
+    backend.apply(WIRED, MACHINE, ttls())
+    props = fake.profile(backend.profile_uuid(WIRED, MACHINE))
+    props["802-1x.auth-timeout"] = "75"
+    calls = len(fake.calls)
+    with caplog.at_level(logging.INFO):
+        assert backend.set_aside(WIRED, MACHINE, False)
+    assert props["802-1x.auth-timeout"] == "2147483647"
+    assert [args for args, _ in fake.calls[calls:] if args[0] == "connection"] == [
+        ["connection", "modify", "uuid", backend.profile_uuid(WIRED, MACHINE), "802-1x.auth-timeout", "2147483647"]
+    ]
+    assert "has another time limit" in caplog.text and "can be used again" not in caplog.text
+    assert backup_dir.exists()
+    assert backend.status(WIRED, MACHINE).state is State.CONNECTED
+    assert not backend.set_aside(WIRED, MACHINE, False)
+
+
+@pytest.mark.parametrize(("target", "owner"), [(WIRED, POLICY), (WIRED, ALICE), (WIFI, MACHINE)])
+def test_the_other_profiles_keep_theirs(fake, backend, target, owner):
+    backend.apply(target, owner, tls(optional=owner.policy))
+    limit = fake.profile(backend.profile_uuid(target, owner))["802-1x.auth-timeout"]
+    assert not backend.set_aside(target, owner, False)
+    assert fake.profile(backend.profile_uuid(target, owner))["802-1x.auth-timeout"] == limit != "2147483647"
+
+
+def test_nobody_answers_and_the_login_goes_on(fake, backend):
+    fake.wait_like_nm_1_52(NO_ANSWER)
+    with pytest.raises(AuthenticationTimeout) as raised:
+        backend.apply(WIRED, MACHINE, ttls())
+    assert raised.value.values == {"interface": "eno1", "seconds": 75}
+    assert backend.status(WIRED, MACHINE).state is State.CONNECTING
+
+
+@pytest.mark.parametrize(
+    ("log", "reason"), [(REFUSED, "the login was refused"), (REFUSED_BY_POLICY, supplicant.utils.NO_SUCCESS)]
+)
+def test_a_refused_login_goes_on_and_the_previous_settings_come_back(fake, backend, log, reason):
+    backend.apply(WIRED, MACHINE, ttls())
+    before = dict(fake.profile(backend.profile_uuid(WIRED, MACHINE)))
+    fake.wait_like_nm_1_52(log)
+    with pytest.raises(AuthenticationFailed) as raised:
+        backend.apply(WIRED, MACHINE, ttls(identity="bob@example.org"))
+    assert raised.value.values == {"interface": "eno1", "reason": reason}
+    assert fake.profile(backend.profile_uuid(WIRED, MACHINE)) == before
+    assert backend.status(WIRED, MACHINE).state is State.CONNECTED
+
+
+def test_a_login_that_worked_but_no_address_came(fake, backend):
+    """That isn't the login's fault, although nmcli says the same."""
+    fake.wait_like_nm_1_52(REFUSED, "70 (connecting (getting IP configuration))")
+    with pytest.raises(CommandFailed, match="Timeout expired"):
+        backend.apply(WIRED, MACHINE, ttls())
 
 
 def test_nothing_to_set_aside(backend):
@@ -1725,6 +1884,8 @@ def test_a_refusal_on_a_cable_that_works_all_the_same(fake, backend, logins, cap
     status = backend.status(WIRED, POLICY)
     assert status == Status(State.CONNECTED, LOGIN_REFUSED, refused=True)
     assert (status.has_used_login, status.is_logged_in, status.is_wrong) == (False, False, True)
+    backend._logged_in = {"eno1": True}.get  # so says wpa_supplicant after a minute of silence (#150)
+    assert backend.status(WIRED, POLICY) == status
 
 
 def test_a_refusal_where_the_port_stays_shut(fake, backend):

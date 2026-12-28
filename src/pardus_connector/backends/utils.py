@@ -45,8 +45,20 @@ USER_AUTH_TIMEOUT = 45
 # long a PC waits for its network where nothing asks for one. A login that takes longer still counts when it is done.
 OPTIONAL_AUTH_TIMEOUT = 15
 
+# What NetworkManager gets instead of AUTH_TIMEOUT for the machine's login on a cable that must have one: its longest,
+# so none. After a login that ran into the limit, it doesn't try that connection again and takes another one for the
+# socket, such as a plain one, whatever its settings for retries are (seen on 1.52). The PC would then stay on that
+# without 802.1X, also when the switch asks for it. So the login goes on until somebody answers.
+NO_TIME_LIMIT = 2**31 - 1
+
+# Seconds a login may take from the first answer to its end. One that is still going on isn't a refused one.
+LOGIN_DURATION = 3
+
 # Seconds `nmcli connection up` waits for the connection, as in the pilot's install guide.
 UP_WAIT = 100
+
+# nmcli's exit status when that is over. The connection goes on.
+WAIT_IS_OVER = 3
 
 # What NetworkManager says when a login failed and it has no other secret to try. It waits the whole
 # 802.1X timeout whether the login is refused or nobody answers, then asks for new secrets, and
@@ -116,9 +128,11 @@ DBUS_OBJECT_MANAGER = "org.freedesktop.DBus.ObjectManager"
 # example. From DEVICE_IP_CONFIG to DEVICE_ACTIVATED, 802.1X is done and only the address is missing.
 DEVICE_UNMANAGED = 10
 DEVICE_DISCONNECTED = 30
+DEVICE_CONFIG = 50  # on a cable, it waits for the login
 DEVICE_IP_CONFIG = 70
 DEVICE_ACTIVATED = 100
 DEVICE_FAILED = 120
+DEVICE_LET_IN = range(DEVICE_IP_CONFIG, DEVICE_ACTIVATED + 1)
 # Where a device stays until something happens: unmanaged, unavailable, disconnected, activated or failed.
 DEVICE_AT_REST = {DEVICE_UNMANAGED, 20, DEVICE_DISCONNECTED, DEVICE_ACTIVATED, DEVICE_FAILED}
 
@@ -152,6 +166,7 @@ CONNECTION_NAME = "connection.id"
 
 # Whether NetworkManager connects with a profile by itself, and whether a cable also works without a login (Q108).
 AUTOCONNECT = "connection.autoconnect"
+TIME_LIMIT = "802-1x.auth-timeout"
 OPTIONAL = "802-1x.optional"
 
 # Who may use a NetworkManager profile: user:NAME, or empty for everyone.

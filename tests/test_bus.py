@@ -15,6 +15,7 @@ from fakes import Dummy, FakeBackend, MachineOnly
 
 from pardus_connector import login_hook, utils
 from pardus_connector.backends import Network, State, Status, Target, TargetKind
+from pardus_connector.backends import utils as backends_utils
 from pardus_connector.backends.logins import Logins, LoginWatcher
 from pardus_connector.client import Client
 from pardus_connector.connectors import FieldKind, Problem, Scope
@@ -617,7 +618,7 @@ DEVICE = f"/{NM.replace('.', '/')}/Devices/2"
 
 def test_logins_are_followed_across_a_restart_of_networkmanager(connect):
     logins, listener, nm = Logins(), connect(), connect()
-    LoginWatcher(logins, supplicant_log=lambda since, until: "eno1: CTRL-EVENT-EAP-STARTED x\neno1: CTRL-EVENT-EAP-FAILURE x", logged_in=lambda _: True).start(listener)
+    LoginWatcher(logins, supplicant_log=lambda since, until: "eno1: CTRL-EVENT-EAP-STARTED x\neno1: CTRL-EVENT-EAP-FAILURE x", logged_in=lambda _: True, later=lambda *_: None).start(listener)
 
     def active(number):
         return f"/{NM.replace('.', '/')}/ActiveConnection/{number}"
@@ -650,6 +651,46 @@ def test_logins_are_followed_across_a_restart_of_networkmanager(connect):
          f"{NM}.Device", {"ActiveConnection": GLib.Variant("o", active(2))}, [])  # fmt: skip
     state(70, 50, 0)
     wait_for(lambda: logins.failure(UUID) is None)
+
+
+PROPERTIES_XML = """
+<node><interface name="org.freedesktop.DBus.Properties">
+  <method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>
+</interface></node>
+"""
+
+
+def test_wpa_supplicants_word_on_a_login(connect):
+    """The signals are what wpa_supplicant 2.10 sent on Pardus 25 when RADIUS refused a certificate (#150)."""
+    logins, supplicant, path = Logins(), connect(), "/fi/w1/wpa_supplicant1/Interfaces/3"
+    log = "eno1: CTRL-EVENT-EAP-STARTED x\neno1: CTRL-EVENT-EAP-PEER-CERT depth=0 subject='' hash=f1"
+    listener, started = connect(), []
+    watcher = LoginWatcher(logins, supplicant_log=lambda since, until: log, logged_in=lambda _: True, later=lambda *_: None,
+                           status_changed=lambda: started.append(1))  # fmt: skip
+    watcher.start(listener)
+    wait_for(lambda: started)  # it has found out that NetworkManager isn't there
+    watcher.added(DEVICE, {f"{NM}.Device": {"Interface": "eno1"}})
+    watcher.added("/active/1", {f"{NM}.Connection.Active": {"Uuid": UUID}})
+    watcher.properties_changed(DEVICE, f"{NM}.Device", {"ActiveConnection": "/active/1"})
+
+    def get(_connection, _sender, _path, _interface, _method, parameters, invocation):
+        assert parameters.unpack() == ("fi.w1.wpa_supplicant1.Interface", "Ifname")
+        invocation.return_value(GLib.Variant("(v)", (GLib.Variant("s", "eno1"),)))
+
+    def emit(step, result):
+        supplicant.emit_signal(None, path, "fi.w1.wpa_supplicant1.Interface", "EAP", GLib.Variant("(ss)", (step, result)))
+
+    supplicant.register_object(path, Gio.DBusNodeInfo.new_for_xml(PROPERTIES_XML).interfaces[0], get, None, None)
+    own(supplicant, "fi.w1.wpa_supplicant1")
+    for step, result in (
+        ("started", ""), ("accept proposed method", "TLS"), ("remote certificate verification", "success"), ("completion", "failure"),
+    ):  # fmt: skip
+        emit(step, result)
+    wait_for(lambda: logins.kept_out(UUID) == backends_utils.NO_SUCCESS)
+    emit("started", "")
+    emit("completion", "success")
+    wait_for(lambda: logins.kept_out(UUID) is None)
+    assert not logins.refused_again(UUID)
 
 
 LOGIND_XML = """

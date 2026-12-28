@@ -252,11 +252,12 @@ async def test_what_changes_from_outside(tui, client):
         client.store.delete("office")
         client.handlers[0]()
         await person.until(lambda: "There are no profiles yet" in person.text)
-        assert person.keys == ["n", "q"] and person.app.focused is person.main.nothing_button
+        assert person.keys == ["n", "q"]
+        await person.until(lambda: person.app.focused is person.main.nothing_button)  # it moves a moment after the text is there
         store(client)
         client.handlers[0]()
         await person.until(lambda: "Identity alice" in person.text)
-        assert person.app.focused is person.main.sidebar
+        await person.until(lambda: person.app.focused is person.main.sidebar)
 
 
 @in_terminal

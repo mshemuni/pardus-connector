@@ -12,8 +12,15 @@ A switch may ask a PC that is connected to log in again. If it refuses that, Net
 says "connected" for ever (seen on 1.52, #108). Only wpa_supplicant's signal tells, so ``LoginWatcher`` follows
 that too.
 
+wpa_supplicant 2.10 ignores a refusal that comes after the TLS handshake, and calls the login a success when the switch
+then says nothing for 60 seconds (#150). NetworkManager believes that. The signal comes for each answer of the network,
+so the last one counts: after a refusal, no login has worked, whatever NetworkManager and wpa_supplicant say.
+
 A cable that a Group Policy sets up may work without a login (Q108). NetworkManager then goes on when nobody has let
 the PC in for a while, refused or not, so for such a cable an address says nothing about the login. wpa_supplicant knows.
+
+On a cable that must have a login, NetworkManager waits for ever (``utils.NO_TIME_LIMIT``), so no signal says that it
+failed. ``LoginWatcher`` then looks itself, as often as NetworkManager would otherwise start anew.
 
 Results are kept in memory: after a restart, a profile has none until its next login.
 """
@@ -23,6 +30,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 from pardus_connector import utils as root_utils
 from pardus_connector.backends import utils
@@ -31,11 +39,15 @@ from pardus_connector.backends.supplicant import SupplicantLog, is_logged_in, re
 log = logging.getLogger(__name__)
 
 class _Failure:
-    """One failed login. Its reason, and whether the network refused it, may be filled in a moment later."""
+    """One failed login. Its reason, and whether the network refused it, may be filled in a moment later.
 
-    def __init__(self, reason: str, refused: bool = False) -> None:
+    ``let_in`` is whether an earlier login of the same connection worked.
+    """
+
+    def __init__(self, reason: str, refused: bool = False, let_in: bool = False) -> None:
         self.reason = reason
         self.refused = refused
+        self.let_in = let_in
 
 
 class Logins:
@@ -48,7 +60,7 @@ class Logins:
         self._changed = changed
         self._lock = threading.Lock()
         self._failures: dict[str, _Failure] = {}
-        self._refused_again: set[str] = set()
+        self._refusals: dict[str, _Failure] = {}  # the network's last answer, which NetworkManager may not know of
 
     def failed(self, uid: str, reason: str, refused: bool = False) -> _Failure:
         failure = _Failure(reason, refused)
@@ -65,23 +77,37 @@ class Logins:
 
     def worked(self, uid: str) -> None:
         with self._lock:
-            is_news = self._failures.pop(uid, None) is not None or uid in self._refused_again
-            self._refused_again.discard(uid)
-        if is_news:
+            known = [self._failures.pop(uid, None), self._refusals.pop(uid, None)]
+        if any(known):
             self._changed()
 
-    def asked_again(self, uid: str, refused: bool) -> None:
-        """A login of a profile ended that NetworkManager may not know of."""
+    def answered(self, uid: str, refused: bool, let_in: bool = True, reason: str = "") -> _Failure | None:
+        """The network answered a login of a profile, and NetworkManager may not know it. Return the refusal, if it is one.
+
+        ``let_in`` is whether an earlier login of the same connection worked.
+        """
+        refusal = _Failure(reason, refuses_us(reason), let_in) if refused else None
         with self._lock:
-            is_news = refused is not (uid in self._refused_again)
-            (self._refused_again.add if refused else self._refused_again.discard)(uid)
-        if is_news:
+            before = self._refusals.pop(uid, None)
+            if refusal is not None:
+                self._refusals[uid] = refusal
+        if (before is None) is refused or (before and refusal and before.let_in is not let_in):
             self._changed()
+        return refusal
 
     def refused_again(self, uid: str) -> bool:
         """Whether the network refused the profile's last login, even if NetworkManager says it is connected."""
         with self._lock:
-            return uid in self._refused_again
+            return uid in self._refusals
+
+    def kept_out(self, uid: str) -> str | None:
+        """Why the network refused the profile's last login, if no login of this connection worked. Else ``None``.
+
+        NetworkManager may say that it is connected all the same (#150).
+        """
+        with self._lock:
+            refusal = self._refusals.get(uid)
+            return None if refusal is None or refusal.let_in else refusal.reason or utils.REFUSED
 
     def forget(self, uid: str) -> None:
         """Drop a result that no longer counts, because the profile changed or is gone."""
@@ -100,15 +126,24 @@ class Logins:
             return failure is not None and failure.refused
 
 
-@dataclass(frozen=True)
+@dataclass(eq=False)
 class _Attempt:
     uid: str
     since: float  # time.time()
     started: float  # time.monotonic()
+    answered: float  # when the network last answered a login, or ``since``
+    let_in: bool = False  # a login worked
+    refusal: _Failure | None = None  # the network's last answer, if that was one
 
 
 def _in_background(work: Callable[[], None]) -> None:
     threading.Thread(target=work, daemon=True).start()
+
+
+def _later(seconds: float, work: Callable[[], None]) -> None:
+    timer = threading.Timer(seconds, work)
+    timer.daemon = True
+    timer.start()
 
 
 class LoginWatcher:
@@ -134,8 +169,10 @@ class LoginWatcher:
         changed: Callable[[], None] = lambda: None,
         status_changed: Callable[[], None] = lambda: None,
         logged_in: Callable[[str], bool | None] = is_logged_in,
+        later: Callable[[float, Callable[[], None]], None] = _later,
     ) -> None:
         self._logged_in = logged_in
+        self._later = later
         self._changed = changed
         self._status_changed = status_changed
         self._logins = logins
@@ -144,6 +181,7 @@ class LoginWatcher:
         self._interfaces: dict[str, str] = {}  # device path -> interface name
         self._uuids: dict[str, str] = {}  # active connection path -> profile UUID
         self._attempts: dict[str, _Attempt] = {}  # device path -> what it is connecting with
+        self._states: dict[str, int] = {}  # device path -> NMDeviceState
 
     # --- listening ---------------------------------------------------------------
 
@@ -208,9 +246,8 @@ class LoginWatcher:
 
     def reset(self) -> None:
         """NetworkManager started or stopped: its objects are new. Past results still count."""
-        self._interfaces.clear()
-        self._uuids.clear()
-        self._attempts.clear()
+        for known in (self._interfaces, self._uuids, self._attempts, self._states):
+            known.clear()
         self._status_changed()
 
     def snapshot(self, objects: dict[str, dict[str, dict[str, object]]]) -> None:
@@ -220,14 +257,16 @@ class LoginWatcher:
         for path, interfaces in objects.items():
             active = interfaces.get(utils.NM_DEVICE, {}).get("ActiveConnection")
             if active is not None:
-                # Its start wasn't seen. It can't be older than the timeout.
-                self._connecting(path, str(active), age=utils.AUTH_TIMEOUT)
+                # Its start wasn't seen. It can't be older than the timeout. In use, it can only be taken for logged in.
+                in_use = self._states.get(path) == utils.DEVICE_ACTIVATED
+                self._connecting(path, str(active), age=utils.AUTH_TIMEOUT, let_in=in_use)
         self._changed()
         self._status_changed()
 
     def added(self, path: str, interfaces: dict[str, dict[str, object]]) -> None:
         if utils.NM_DEVICE in interfaces:
             self._interfaces[path] = str(interfaces[utils.NM_DEVICE].get("Interface", ""))
+            self._states[path] = int(str(interfaces[utils.NM_DEVICE].get("State", 0)))
         if utils.NM_ACTIVE in interfaces:
             self._uuids[path] = str(interfaces[utils.NM_ACTIVE].get("Uuid", ""))
         if utils.NM_CONNECTION in interfaces:
@@ -235,8 +274,8 @@ class LoginWatcher:
 
     def removed(self, path: str, interfaces: list[str]) -> None:
         if utils.NM_DEVICE in interfaces:
-            self._interfaces.pop(path, None)
-            self._attempts.pop(path, None)
+            for known in (self._interfaces, self._attempts, self._states):
+                known.pop(path, None)
         if utils.NM_DEVICE in interfaces or utils.NM_CONNECTION in interfaces:
             self._status_changed()
         if utils.NM_ACTIVE in interfaces:
@@ -248,6 +287,8 @@ class LoginWatcher:
                 self._interfaces[path] = str(changed["Interface"])
             if "ActiveConnection" in changed:
                 self._connecting(path, str(changed["ActiveConnection"]))
+                if path in self._attempts:
+                    self._logins.answered(self._attempts[path].uid, refused=False)  # nobody has refused this one yet
                 self._status_changed()
         elif interface == f"{utils.NM_DEVICE}.Wireless" and "LastScan" in changed:
             self._changed()  # a network may have come into range
@@ -255,35 +296,93 @@ class LoginWatcher:
             self._uuids[path] = str(changed["Uuid"])
 
     def login_ended(self, interface: str, refused: bool) -> None:
-        """wpa_supplicant's word on a login, which NetworkManager may not have started."""
+        """The network's answer to a login, which NetworkManager may not have started."""
         for device, attempt in self._attempts.items():
             if self._interfaces.get(device) == interface:
-                self._logins.asked_again(attempt.uid, refused)
-                if refused:
+                since, attempt.answered = attempt.answered, time.time()
+                attempt.let_in = attempt.let_in or not refused
+                attempt.refusal = self._logins.answered(attempt.uid, refused, attempt.let_in)
+                if attempt.refusal is not None:
+                    self._in_background(partial(self._explain, interface, attempt.refusal, since, attempt.answered))
                     self._changed()
+                elif self._states.get(device, 0) in utils.DEVICE_LET_IN:
+                    self._logins.worked(attempt.uid)  # NetworkManager was faster
+
+    def _explain(self, interface: str, refused: _Failure, since: float, ended: float) -> None:
+        """Fill in why the network refused a login. Later, wpa_supplicant may say that it worked (#150)."""
+        reason = refusal(self._supplicant_log(since, ended).split("\n"), interface, ended=True)
+        if reason is not None:
+            self._logins.explain(refused, reason, refuses_us(reason))
+
+    def _refusal(self, interface: str, attempt: _Attempt, ended: float) -> str | None:
+        """Why the network refused the last login, or ``None`` if it didn't."""
+        if attempt.refusal is not None:
+            return attempt.refusal.reason or utils.REFUSED
+        return refusal(self._supplicant_log(attempt.since, ended).split("\n"), interface, ended=True)
+
+    def _failed(self, interface: str, attempt: _Attempt, reason: str) -> None:
+        """Note a failed login that NetworkManager doesn't call one."""
+        if (reason, refuses_us(reason)) == (self._logins.failure(attempt.uid), self._logins.refused(attempt.uid)):
+            return
+        self._logins.failed(attempt.uid, reason, refuses_us(reason))
+        log.warning("802.1X on %s with profile %s failed: %s", interface, attempt.uid, reason)
+        self._changed()
 
     def _let_in(self, device: str, attempt: _Attempt, in_use: bool) -> None:
         """NetworkManager went on after a login, or without one. Note that it worked, unless it was refused."""
-        interface, ended = self._interfaces.get(device, ""), time.time()
+        interface, ended, known = self._interfaces.get(device, ""), time.time(), attempt.refusal
         without = self._logged_in(interface) is False
         if self._attempts.get(device) is not attempt or (without and not in_use):
             return  # it is at the next one already, or an address has to show whether the cable works without a login
-        refused = refusal(self._supplicant_log(attempt.since, ended).split("\n"), interface, ended=True) if without else None
+        refused = self._refusal(interface, attempt, ended) if without or known is not None else None
         if refused is None:
             self._logins.worked(attempt.uid)
+        elif not in_use:
+            self._failed(interface, attempt, refused)  # to wpa_supplicant it worked, but the port may stay shut (#150)
         else:
-            self._logins.asked_again(attempt.uid, refused=True)
+            if known is None:  # only the journal says so
+                attempt.refusal = self._logins.answered(attempt.uid, True, attempt.let_in, refused)
             log.warning("the network refused profile %s on %s, but the cable works without a login: %s", attempt.uid, interface, refused)  # fmt: skip
-            self._changed()  # the daemon may go back to a policy's earlier settings (#129)
+            self._changed()  # the daemon may go back to a policy's earlier settings (#129), or an older certificate (#73)
 
-    def _connecting(self, device: str, active: str, age: float = 0) -> None:
+    def _connecting(self, device: str, active: str, age: float = 0, let_in: bool = False) -> None:
         uid = self._uuids.get(active)
         if uid:
-            self._attempts[device] = _Attempt(uid, time.time() - age, time.monotonic() - age)
+            since = time.time() - age
+            attempt = self._attempts[device] = _Attempt(uid, since, time.monotonic() - age, since, let_in)
+            self._look_later(device, attempt, attempt.since, utils.AUTH_TIMEOUT + utils.LOGIN_DURATION)
         else:
             self._attempts.pop(device, None)
 
+    def _look_later(self, device: str, attempt: _Attempt, since: float, seconds: float) -> None:
+        self._later(seconds, lambda: self._look(device, attempt, since))
+
+    def _look(self, device: str, attempt: _Attempt, since: float) -> None:
+        """Note that a login has failed which NetworkManager lets go on, by the messages since then. Then look again.
+
+        A login that began a moment ago and is still going on would look like a refused one, so only those messages
+        count that are older. If it works, NetworkManager has gone on by now.
+        """
+        interface, now = self._interfaces.get(device, ""), time.time()
+        if not self._is_waiting(device, attempt) or self._logged_in(interface) is not False:
+            return  # it is over, or it isn't a login
+        refused = refusal(self._supplicant_log(since, now - utils.LOGIN_DURATION).split("\n"), interface, ended=True)
+        reason, refuses = refused or _no_answer(utils.AUTH_TIMEOUT), refuses_us(refused)
+        if not self._is_waiting(device, attempt):
+            return  # reading the journal takes a moment
+        if (reason, refuses) != (self._logins.failure(attempt.uid), self._logins.refused(attempt.uid)):
+            self._logins.failed(attempt.uid, reason, refuses)
+            log.warning("802.1X on %s with profile %s failed, and goes on: %s", interface, attempt.uid, reason)
+            if refuses:
+                self._changed()  # the daemon may put an older certificate back (#73)
+        # From the look before this one on: a login that this one cut in two is in the next one as a whole.
+        self._look_later(device, attempt, max(attempt.since, now - utils.AUTH_TIMEOUT), utils.AUTH_TIMEOUT)
+
+    def _is_waiting(self, device: str, attempt: _Attempt) -> bool:
+        return self._attempts.get(device) is attempt and self._states.get(device) == utils.DEVICE_CONFIG
+
     def state_changed(self, device: str, new: int, old: int, reason: int) -> None:
+        self._states[device] = new
         if new in utils.DEVICE_AT_REST:
             self._changed()
         if max(new, old) > utils.DEVICE_UNMANAGED:  # otherwise a new device that NetworkManager leaves alone
@@ -291,9 +390,9 @@ class LoginWatcher:
         attempt = self._attempts.get(device)
         if attempt is None:
             return
-        if utils.DEVICE_IP_CONFIG <= new <= utils.DEVICE_ACTIVATED:
+        if new in utils.DEVICE_LET_IN:
             in_use = new == utils.DEVICE_ACTIVATED
-            if in_use or self._logins.failure(attempt.uid) is not None:
+            if in_use or attempt.refusal is not None or self._logins.failure(attempt.uid) is not None:
                 self._in_background(lambda: self._let_in(device, attempt, in_use))
         elif new == utils.DEVICE_FAILED and (reason == utils.REASON_NO_SECRETS or reason in utils.REASON_TEXTS):
             interface = self._interfaces.get(device, "")
@@ -314,12 +413,9 @@ class LoginWatcher:
             interface, ended = self._interfaces.get(device, ""), time.time()
 
             def look() -> None:
-                refused = refusal(self._supplicant_log(attempt.since, ended).split("\n"), interface, ended=True)
-                if refused is None:
-                    return  # the login has nothing to do with it
-                failure = self._logins.failed(attempt.uid, refused, refuses_us(refused))
-                log.warning("802.1X on %s with profile %s failed: %s", interface, attempt.uid, failure.reason)
-                self._changed()
+                refused = self._refusal(interface, attempt, ended)
+                if refused is not None:  # otherwise the login has nothing to do with it
+                    self._failed(interface, attempt, refused)
 
             self._in_background(look)
 
@@ -329,5 +425,9 @@ def _explanation(refused: str | None, seconds: float) -> str:
         return refused
     for timeout in (utils.AUTH_TIMEOUT, utils.USER_AUTH_TIMEOUT):
         if utils.Checker.is_full_timeout(seconds, timeout):
-            return f"no answer within {timeout} seconds"
+            return _no_answer(timeout)
     return utils.NO_SECRETS
+
+
+def _no_answer(seconds: int) -> str:
+    return f"no answer within {seconds} seconds"

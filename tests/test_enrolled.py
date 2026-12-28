@@ -466,6 +466,26 @@ def test_the_network_refuses_the_new_certificate(daemon, world):
     assert info.refused == () and info.problem is None
 
 
+def test_the_network_refuses_the_new_certificate_at_a_port_that_is_open_for_everyone(daemon, world):
+    """NetworkManager says "connected" all the same (#150)."""
+    daemon.backend.open.add(CABLE)
+    daemon.save()
+    before, world.day = daemon.used(), 80
+    apply = daemon.backend.apply
+
+    def refuse_new(target, owner, settings, **kwargs):
+        if settings.client_cert != before:
+            daemon.backend.refused_files.add(settings.client_cert)
+        return apply(target, owner, settings, **kwargs)
+
+    daemon.backend.apply = refuse_new
+    with pytest.raises(AuthenticationFailed):
+        daemon.daily()
+    assert daemon.used() == before
+    info = daemon.info()
+    assert info.refused == ("cable",) and "rejected" in info.problem.message()
+
+
 def test_applying_by_hand_also_settles_a_refusal(daemon, world):
     daemon.save()
     world.day = 80
@@ -708,6 +728,18 @@ def test_a_later_refusal_puts_the_one_before_back(daemon, world, untested, caplo
     assert daemon.daily() is False
     assert daemon.used() == untested.new
     assert daemon.info().refused == ()
+
+
+def test_a_later_refusal_at_a_port_that_is_open_for_everyone(daemon, untested):
+    """NetworkManager says "connected" all the same (#150). That is no login that works."""
+    daemon.backend.open.add(CABLE)
+    daemon.backend.refused_files.add(untested.new)
+    daemon.backend.autoconnect(CABLE, MACHINE)
+    daemon.service.settle()
+    assert daemon.used() == untested.before
+    info = daemon.info()
+    assert (info.untested, info.refused) == ((), ("cable",))
+    assert info.problem.field == "cable"
 
 
 @pytest.mark.parametrize("retries", [False, True])

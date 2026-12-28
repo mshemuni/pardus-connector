@@ -1,6 +1,7 @@
 """Shared test helpers: certificates and keys generated on the fly."""
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from cryptography import x509
@@ -8,6 +9,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from pardus_connector import utils
+from pardus_connector.enrollment import utils as enrollment_utils
 
 PEM = serialization.Encoding.PEM
 DER = serialization.Encoding.DER
@@ -110,6 +114,14 @@ class Authority:
             names = x509.SubjectAlternativeName([x509.DNSName(name) for name in names])
             builder = builder.add_extension(names, critical=False)
         return builder.sign(self.key, hashes.SHA256())
+
+
+@pytest.fixture(autouse=True)
+def not_joined(monkeypatch):
+    """No test sees how the PC that it runs on joined a domain."""
+    monkeypatch.setattr(utils, "SSSD_CONFIG", Path("/nonexistent/sssd/sssd.conf"))
+    monkeypatch.setattr(utils, "SAMBA_SECRETS", Path("/nonexistent/secrets.tdb"))
+    monkeypatch.setattr(enrollment_utils, "KEYTAB", Path("/nonexistent/krb5.keytab"))
 
 
 @pytest.fixture

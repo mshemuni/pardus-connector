@@ -18,6 +18,9 @@ from pardus_connector.errors import (
     EnrollmentFailed,
     MachineAccountMissing,
     NoControllerAnswers,
+    SambaSecretsUnreadable,
+    TdbMissing,
+    ToolMissing,
 )
 from pardus_connector.utils import Checker as _Checker
 from pardus_connector.utils import Fixer as _Fixer
@@ -28,8 +31,11 @@ APP_NAME = "Pardus Connector"
 # NetworkManager shows every stored password to this group's members (Q54).
 NETWORK_GROUP = "netdev"
 
+# The machine can't log in to its domain, if it has one.
+NO_KEY_ERRORS = (MachineAccountMissing, SambaSecretsUnreadable, TdbMissing, ToolMissing)
+
 # After these, Active Directory couldn't be asked for the CA (#124), which can then still be typed in.
-LOOKUP_ERRORS = (CommandFailed, DirectoryNotRead, MachineAccountMissing, NoControllerAnswers)
+LOOKUP_ERRORS = (CommandFailed, DirectoryNotRead, NoControllerAnswers, *NO_KEY_ERRORS)
 
 # A new profile stays stored after these, and after a failed login (backends.utils.LOGIN_ERRORS).
 NO_CERTIFICATE_ERRORS = (
@@ -41,7 +47,7 @@ NO_CERTIFICATE_ERRORS = (
     CertificateUnreadable,
     DnsHostNameWrong,
     EnrollmentFailed,
-    MachineAccountMissing,
+    *NO_KEY_ERRORS,
 )
 
 # The connector that a form for a new profile opens with, if it is installed: what somebody without an

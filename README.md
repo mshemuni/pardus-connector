@@ -92,6 +92,8 @@ pardus-connector certificate
 
 The PC must reach the domain and the CA when the profile is created. `pardus-connector-renew.timer` checks every day whether the certificate has to be renewed.
 
+It doesn't matter whether the PC joined the domain with SSSD (`realm join`) or with Samba's winbind, as Pardus's own join tool can do. On a winbind PC without `/etc/krb5.keytab`, pardus-connector uses the password that Samba keeps, with the packages `python3-tdb` and `samba-common-bin`. It changes nothing in Samba's files.
+
 pardus-connector finds the CA, the certificate template and the domain controller in Active Directory, shows them, and asks before it stores them. `--yes` takes them without asking. The RADIUS server's name and its CA aren't in Active Directory, so they are always given.
 
 - What you give as an option comes first: `--ca-host`, `--ca-name`, `--template`, `--controller` and `--issuer` (the issuing CA's certificate, as a file). With all five, nothing is looked up.

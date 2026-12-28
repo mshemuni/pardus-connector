@@ -30,7 +30,9 @@ from pardus_connector import utils
 from pardus_connector.backup import backup
 from pardus_connector.enrollment import utils as enrollment_utils
 from pardus_connector.enrollment.controllers import answers, find_controllers
-from pardus_connector.enrollment.kerberos import Account, Runner, machine_account, run_tool, ticket
+from pardus_connector.enrollment.join import Database, entry, read_database, samba_setting, sssd_domain
+from pardus_connector.enrollment.kerberos import Account, machine_account, ticket
+from pardus_connector.enrollment.tools import Runner, run_tool
 from pardus_connector.errors import (
     CommandFailed,
     InternalError,
@@ -52,7 +54,7 @@ from pardus_connector.errors import (
 )
 from pardus_connector.files import replace_file, write_file
 from pardus_connector.ini import set_options
-from pardus_connector.machine_password import Database, entry, machine_password, read_database, samba_setting, sssd_domain
+from pardus_connector.machine_password import machine_password
 
 log = logging.getLogger("pardus_connector.samba_password")  # also when it is run as the service
 

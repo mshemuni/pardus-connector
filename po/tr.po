@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: pardus-connector 0.3.0\n"
 "Report-Msgid-Bugs-To: https://github.com/mshemuni/pardus-connector/issues\n"
-"POT-Creation-Date: 2026-12-28 10:05+0300\n"
+"POT-Creation-Date: 2026-12-28 10:51+0300\n"
 "PO-Revision-Date: 2026-12-18 11:52+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: Turkish\n"
@@ -1379,8 +1379,23 @@ msgstr "{path} okunamıyor veya bir CA sertifikası içermiyor"
 
 #: src/pardus_connector/errors.py
 #, python-brace-format
-msgid "{path} holds no key of this machine's computer account; the machine must be joined to the domain"
-msgstr "{path} içinde bu makinenin bilgisayar hesabına ait bir anahtar yok; makine etki alanına katılmış olmalı"
+msgid "this PC isn't joined to a domain: neither {path} nor Samba has a key of its computer account"
+msgstr "bu bilgisayar bir etki alanına katılmamış: ne {path} içinde ne de Samba'da bilgisayar hesabına ait bir anahtar var"
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
+msgid "this PC is joined to {domain}, but {path} has no key of its computer account. An administrator can correct that by joining the PC again"
+msgstr "bu bilgisayar {domain} etki alanına katılmış, ancak {path} içinde bilgisayar hesabına ait bir anahtar yok. Bir yönetici, bilgisayarı etki alanına yeniden katarak bunu düzeltebilir"
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
+msgid "this PC is joined to {domain}, but Samba's settings can't be read. The command `testparm` shows what is wrong with them"
+msgstr "bu bilgisayar {domain} etki alanına katılmış, ancak Samba'nın ayarları okunamıyor. Neyin yanlış olduğunu `testparm` komutu gösterir"
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
+msgid "this PC is joined to {domain}, but Samba can't make the key of its computer account: {reason}"
+msgstr "bu bilgisayar {domain} etki alanına katılmış, ancak Samba bilgisayar hesabının anahtarını oluşturamıyor: {reason}"
 
 #: src/pardus_connector/errors.py
 #, python-brace-format

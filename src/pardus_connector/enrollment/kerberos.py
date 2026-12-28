@@ -5,24 +5,50 @@ Everything goes through the packaged tools: ``klist``, ``kinit`` and ``kvno``
 ``libsasl2-modules-gssapi-mit``). The computer account's keys are in the
 machine's keytab, and a user got a ticket when they logged in to the PC, so no
 password is needed.
+
+A PC that joined with winbind may have no key there, only the password in
+Samba's database: Samba writes a keytab if ``kerberos method`` says so, and
+Pardus's own join tool doesn't set it. Then Samba's ``net`` makes a keytab for
+each login, which is deleted at once (#145). The password itself can't be given
+to ``kinit``, which would stop reading at a line break, and Samba's may have one.
 """
 
 import base64
 import contextlib
+import logging
 import os
 import socket
-import subprocess
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from pardus_connector import utils as root_utils
 from pardus_connector.enrollment import utils
+from pardus_connector.enrollment.join import (
+    joined_domain,
+    read_database,
+    samba_setting,
+    sssd_domain,
+    stored_domain,
+    stored_domains,
+    write_database,
+)
+from pardus_connector.enrollment.tools import Runner, run_tool
 from pardus_connector.enrollment.utils import Fixer
-from pardus_connector.errors import CommandFailed, DnsHostNameWrong, MachineAccountMissing
+from pardus_connector.errors import (
+    CommandFailed,
+    DnsHostNameWrong,
+    MachineAccountMissing,
+    MachineKeyMissing,
+    MachineKeyNotMade,
+    SambaSecretsUnreadable,
+    SambaSettingsUnreadable,
+    TdbMissing,
+    ToolMissing,
+)
 
-# Runs a command with extra environment variables and returns its output. Raises ``CommandFailed``.
-Runner = Callable[[list[str], Mapping[str, str]], str]
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -31,6 +57,7 @@ class Account:
 
     name: str  # such as alice, or for a computer PC1$, with the $ at the end
     realm: str  # the domain in capitals, such as EXAMPLE.ORG
+    in_samba: bool = field(default=False, compare=False, repr=False)  # the machine's: its key isn't in the keytab
 
     @property
     def domain(self) -> str:
@@ -49,46 +76,58 @@ class Computer:
     service_names: tuple[str, ...]  # its service principal names, such as host/PC1
 
 
-def run_tool(
-    command: list[str], variables: Mapping[str, str], stdin: str = "", timeout: float | None = None
-) -> str:
-    """Run a command without a shell, in English and for a limited time. ``stdin`` is for what must not be an argument."""
-    timeout = utils.TOOL_TIMEOUT if timeout is None else timeout
-    environment = {name: value for name, value in os.environ.items() if name != "LANGUAGE"}
-    try:
-        process = subprocess.run(
-            command, input=stdin, capture_output=True, encoding="utf-8", errors="replace",
-            env=environment | {"LC_ALL": "C.UTF-8"} | dict(variables), timeout=timeout, check=False,
-        )  # fmt: skip
-    except subprocess.TimeoutExpired:
-        raise CommandFailed(
-            command=" ".join(command), status=utils.SHELL_TIMED_OUT, output=f"no answer within {timeout:g} seconds"
-        ) from None
-    except OSError as error:
-        raise CommandFailed(command=" ".join(command), status=utils.SHELL_NOT_STARTED, output=error.strerror or str(error)) from None
-    if process.returncode != 0:
-        output = Fixer.to_line(process.stderr) or Fixer.to_line(process.stdout)
-        raise CommandFailed(command=" ".join(command), status=process.returncode, output=output)
-    return process.stdout
-
-
 def machine_account(run: Runner = run_tool) -> Account:
-    """The computer account whose keys the keytab holds.
+    """The computer account whose keys the keytab holds, or else the one whose password Samba has.
 
-    With several, it is the one named after the machine. Raises
-    ``MachineAccountMissing`` if there is none, or no telling which one it is.
+    With several in the keytab, it is the one named after the machine. Raises
+    ``MachineAccountMissing`` or ``MachineKeyMissing`` if there is none, or no
+    telling which one it is, and what ``_samba_account()`` and ``read_database()`` do.
     """
-    if not Path(utils.KEYTAB).exists():
-        raise MachineAccountMissing(path=str(utils.KEYTAB))
-    entries = map(utils.KEYTAB_ENTRY.fullmatch, run(["klist", "-k", str(utils.KEYTAB)], {}).splitlines())
-    accounts = sorted({(entry[1], entry[2]) for entry in entries if entry})
+    accounts = []
+    if Path(utils.KEYTAB).exists():
+        entries = map(utils.KEYTAB_ENTRY.fullmatch, run(["klist", "-k", str(utils.KEYTAB)], {}).splitlines())
+        accounts = sorted({(entry[1], entry[2]) for entry in entries if entry})
     if len(accounts) > 1:
         # adcli and Samba cut the name to what Active Directory allows.
         name = _host_name().partition(".")[0][: utils.COMPUTER_NAME_MAX]
         accounts = [account for account in accounts if account[0].lower() == f"{name}$".lower()]
-    if len(accounts) != 1:
+    if len(accounts) == 1:
+        return Account(*accounts[0])
+    if sssd_domain() is not None:
+        raise MachineKeyMissing(path=str(utils.KEYTAB), domain=joined_domain(run))
+    account = _samba_account(run)
+    if account is None:
         raise MachineAccountMissing(path=str(utils.KEYTAB))
-    return Account(*accounts[0])
+    return account
+
+
+def _samba_account(run: Runner) -> Account | None:
+    """The computer account that Samba joined the PC with, or ``None``.
+
+    Samba's ``server role`` says nothing about it: Pardus's join tool leaves ``standalone server`` there.
+    Raises ``SambaSettingsUnreadable`` or ``ToolMissing`` if there is a join, but Samba's settings can't be read.
+    """
+    secrets = Path(root_utils.SAMBA_SECRETS)
+    if not secrets.exists():
+        return None
+    try:
+        realm = samba_setting("realm", run).upper()
+        if not realm or stored_domain(read_database(secrets), run) is None:
+            return None
+        return Account(f"{samba_setting('netbios name', run).upper()}$", realm, in_samba=True)
+    except CommandFailed as error:
+        domains = stored_domains(read_database(secrets))
+        if not domains:
+            return None  # Samba was never joined, or isn't installed any more
+        _check_started("testparm", error)
+        log.warning("can't read Samba's settings: %s", error)
+        raise SambaSettingsUnreadable(domain=", ".join(domains)) from error
+
+
+def _check_started(tool: str, error: CommandFailed) -> None:
+    """Raise ``ToolMissing`` if one of Samba's tools failed because it isn't there."""
+    if error.values["status"] == utils.SHELL_NOT_STARTED:
+        raise ToolMissing(tool=tool, package=root_utils.SAMBA_PASSWORD_TOOLS[tool]) from error
 
 
 def full_name(account: Account) -> str:
@@ -104,17 +143,44 @@ def machine_name(run: Runner = run_tool) -> str:
         return name
     try:
         return full_name(machine_account(run))
-    except MachineAccountMissing:
+    except (MachineAccountMissing, SambaSecretsUnreadable, TdbMissing, ToolMissing):
         return name
 
 
 @contextlib.contextmanager
 def ticket(account: Account, run: Runner = run_tool) -> Iterator[str]:
-    """Log the machine in with its keytab. Gives the ticket cache's path, which is deleted with the ``with`` block."""
+    """Log the machine in with its key. Gives the ticket cache's path, which is deleted with the ``with`` block.
+
+    Raises ``CommandFailed``, and what ``_samba_keytab()`` does.
+    """
     with tempfile.TemporaryDirectory(prefix="pardus-connector-ticket-") as directory:  # only for root
         cache = f"{directory}/cache"  # without "FILE:", which impacket 0.12 doesn't know
-        run(["kinit", "-c", cache, "-k", "-t", str(utils.KEYTAB), str(account)], {})
+        with _samba_keytab(account, directory, run) if account.in_samba else contextlib.nullcontext(utils.KEYTAB) as keytab:
+            run(["kinit", "-c", cache, "-k", "-t", str(keytab), str(account)], {})
         yield cache
+
+
+@contextlib.contextmanager
+def _samba_keytab(account: Account, parent: str, run: Runner) -> Iterator[Path]:
+    """A keytab with the key that belongs to Samba's password right now. It is deleted with the ``with`` block.
+
+    ``net`` works on a copy of Samba's database, in a directory of its own: it
+    opens the database for writing, which the daemon may not (``ProtectSystem``).
+    Raises ``MachineKeyNotMade``, ``ToolMissing``, and what ``read_database()`` does.
+    """
+    with tempfile.TemporaryDirectory(prefix="samba-", dir=parent) as directory:
+        keytab = Path(directory, "keytab")
+        options = [f"{name}={directory}" for name in utils.SAMBA_DIRECTORIES]
+        options += ["kerberos method=dedicated keytab", f"dedicated keytab file={keytab}"]
+        try:
+            write_database(Path(directory, "secrets.tdb"), read_database(Path(root_utils.SAMBA_SECRETS)))
+            run(["net", "ads", "keytab", "create", "--machine-pass", *(f"--option={each}" for each in options)], {})
+        except CommandFailed as error:
+            _check_started("net", error)
+            raise MachineKeyNotMade(domain=account.domain, reason=error.values["output"] or str(error)) from error
+        except (OSError, RuntimeError) as error:  # RuntimeError: what tdb raises
+            raise MachineKeyNotMade(domain=account.domain, reason=str(error)) from error
+        yield keytab
 
 
 def user_account(run: Runner = run_tool) -> Account | None:

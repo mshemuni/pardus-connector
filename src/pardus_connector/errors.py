@@ -181,10 +181,37 @@ class IssuerUnreadable(PardusConnectorError):
 
 
 class MachineAccountMissing(PardusConnectorError):
-    """The keytab holds no computer account, or several and none has the machine's name. Values: ``path``."""
+    """The PC isn't joined to a domain, as far as the keytab and Samba tell. Values: ``path``."""
 
     code = "machine-account-missing"
-    template = N_("{path} holds no key of this machine's computer account; the machine must be joined to the domain")
+    template = N_("this PC isn't joined to a domain: neither {path} nor Samba has a key of its computer account")
+
+
+class MachineKeyMissing(MachineAccountMissing):
+    """The PC is joined with SSSD, but the keytab has no key of its computer account, or no telling which. Values: ``path``, ``domain``."""
+
+    code = "machine-key-missing"
+    template = N_(
+        "this PC is joined to {domain}, but {path} has no key of its computer account. "
+        "An administrator can correct that by joining the PC again"
+    )
+
+
+class SambaSettingsUnreadable(MachineAccountMissing):
+    """The PC is joined with winbind, but Samba itself can't read its settings. Values: ``domain``."""
+
+    code = "samba-settings-unreadable"
+    template = N_(
+        "this PC is joined to {domain}, but Samba's settings can't be read. "
+        "The command `testparm` shows what is wrong with them"
+    )
+
+
+class MachineKeyNotMade(MachineAccountMissing):
+    """The PC is joined with winbind, but Samba made no key of its password. Values: ``domain``, ``reason``."""
+
+    code = "machine-key-not-made"
+    template = N_("this PC is joined to {domain}, but Samba can't make the key of its computer account: {reason}")
 
 
 class DnsHostNameWrong(PardusConnectorError):

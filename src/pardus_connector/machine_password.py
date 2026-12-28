@@ -9,17 +9,17 @@ Everything here works without the network: the login that needs the password may
 be what gives the PC its network.
 """
 
-import configparser
 import logging
-import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from pardus_connector import utils
 from pardus_connector.enrollment import utils as enrollment_utils
-from pardus_connector.enrollment.kerberos import Account, Runner, full_name, machine_account, run_tool
+from pardus_connector.enrollment.join import Database, entry, read_database, samba_setting, sssd_domain, stored_domain
+from pardus_connector.enrollment.kerberos import Account, full_name, machine_account
+from pardus_connector.enrollment.tools import Runner, run_tool
 from pardus_connector.errors import (
     CommandFailed,
     MachinePasswordMissing,
@@ -27,12 +27,9 @@ from pardus_connector.errors import (
     MachinePasswordNotShared,
     MachinePasswordOutdated,
     SambaSecretsUnreadable,
-    TdbMissing,
 )
 
 log = logging.getLogger(__name__)
-
-Database = Mapping[bytes, bytes]
 
 
 @dataclass(frozen=True)
@@ -51,24 +48,6 @@ class _Key:
     written: datetime
     kind: str  # such as aes256-cts-hmac-sha1-96
     value: bytes = field(repr=False)
-
-
-def read_database(path: Path) -> dict[bytes, bytes]:
-    """Every entry of a Samba database. Raises ``TdbMissing``, ``FileNotFoundError`` or ``SambaSecretsUnreadable``."""
-    try:
-        import tdb  # only for this, so everything else works without the package
-    except ImportError as error:
-        raise TdbMissing(reason=str(error)) from None
-    if not path.exists():
-        raise FileNotFoundError(path)
-    try:
-        database = tdb.open(str(path), flags=os.O_RDONLY)
-        try:
-            return {key: database[key] for key in database.keys()}
-        finally:
-            database.close()
-    except (OSError, RuntimeError, KeyError) as error:
-        raise SambaSecretsUnreadable(path=str(path), reason=type(error).__name__) from None
 
 
 def state() -> tuple[object, ...]:
@@ -91,7 +70,7 @@ def machine_password(
         database = read(path)
     except FileNotFoundError:
         database = {}
-    domain = _joined_domain(database, run)
+    domain = stored_domain(database, run)
     if domain is None:
         raise (MachinePasswordNotShared if sssd is not None else MachinePasswordMissing)(path=str(path))
     raw = entry(database, utils.SECRETS_PASSWORD, domain).rstrip(b"\0")
@@ -111,79 +90,10 @@ def machine_password(
     return MachinePassword(f"host/{full_name(account)}", password)
 
 
-# --- Samba --------------------------------------------------------------------------------------------
-
-
-def entry(database: Database, kind: str, domain: str) -> bytes:
-    """An entry of Samba's database about a domain, by its short name; empty if there is none."""
-    return database.get(f"{kind}/{domain}".encode(), b"")
-
-
-def _joined_domain(database: Database, run: Runner) -> str | None:
-    """The short name of the domain whose password the database has. With several, it is the one Samba is set to."""
-    start = f"{utils.SECRETS_PASSWORD}/".encode()
-    domains = [key.removeprefix(start).decode(errors="replace") for key, value in database.items() if key.startswith(start) and value.rstrip(b"\0")]  # fmt: skip
-    if len(domains) > 1:
-        workgroup = samba_setting("workgroup", run).upper()
-        domains = [domain for domain in domains if domain == workgroup]
-    return domains[0] if len(domains) == 1 else None
-
-
-def samba_setting(name: str, run: Runner, config: Path | None = None) -> str:
-    """One of Samba's settings as Samba reads it, from ``config`` or else from its own file."""
-    file = [] if config is None else [str(config)]
-    return run(["testparm", "--suppress-prompt", f"--parameter-name={name}", *file], {}).strip()
-
-
 def _changed(database: Database, domain: str) -> datetime | None:
     """When Samba's password was last changed."""
     value = entry(database, utils.SECRETS_CHANGED, domain)
     return datetime.fromtimestamp(int.from_bytes(value, "little"), UTC) if len(value) == 4 else None
-
-
-# --- SSSD ---------------------------------------------------------------------------------------------
-
-
-def sssd_domain() -> tuple[str, Mapping[str, str]] | None:
-    """The name and options of the Active Directory domain that SSSD uses, or ``None`` if it uses none.
-
-    Files in ``conf.d`` add to ``sssd.conf`` and override it, in the order of
-    their names, as SSSD reads them.
-    """
-    parser = configparser.ConfigParser(interpolation=None, default_section="\0", strict=False)
-    config = Path(utils.SSSD_CONFIG)
-    try:
-        more = [path for path in sorted((config.parent / "conf.d").glob("*.conf")) if not path.name.startswith(".")]
-    except OSError:
-        more = []
-    for path in (config, *more):
-        try:
-            parser.read_string(path.read_text(encoding="utf-8"), source=str(path))
-        except FileNotFoundError:
-            continue
-        except (OSError, UnicodeDecodeError, configparser.Error) as error:
-            log.error("can't read %s: %s", path, type(error).__name__)  # not its content: it may hold a password
-    listed = [name.strip() for name in parser.get("sssd", "domains", fallback="").split(",")]
-    for section in parser.sections():
-        name = section.removeprefix("domain/")
-        if name == section or parser.get(section, "id_provider", fallback="").strip().lower() != "ad":
-            continue
-        if name in listed or parser.get(section, "enabled", fallback="").strip().lower() == "true":
-            return name, dict(parser[section])
-    return None
-
-
-def joined_domain(run: Runner = run_tool) -> str | None:
-    """The name of the Active Directory domain that the PC has joined, such as ``example.org``, or ``None``."""
-    sssd = sssd_domain()
-    if sssd is not None:
-        name, options = sssd
-        return (options.get("krb5_realm", "").strip() or options.get("ad_domain", "").strip() or name).lower()
-    try:
-        return samba_setting("realm", run).lower() or None
-    except CommandFailed as error:
-        log.warning("can't tell which domain this PC has joined: %s", error)
-        return None
 
 
 # --- the keytab -----------------------------------------------------------------------------------------

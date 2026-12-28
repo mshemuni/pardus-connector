@@ -21,10 +21,10 @@ from pardus_connector.connectors.password import UserPassword
 from pardus_connector.connectors.server import SERVER_FIELDS, server_problems, server_save_problems
 from pardus_connector.connectors.utils import Checker, FieldKind, Scope
 from pardus_connector.enrollment import EnrollmentSource
+from pardus_connector.enrollment.join import joined_domain
 from pardus_connector.enrollment.user import UserCertificate
 from pardus_connector.errors import LoginDomainUnknown, NoLogin, NoUserCertificate, PardusConnectorError
 from pardus_connector.i18n import N_
-from pardus_connector.machine_password import joined_domain
 
 _ENTERED = {f.name: f for f in UserPassword.fields}
 

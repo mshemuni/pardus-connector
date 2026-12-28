@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: pardus-connector 0.3.0\n"
 "Report-Msgid-Bugs-To: https://github.com/mshemuni/pardus-connector/issues\n"
-"POT-Creation-Date: 2026-12-28 10:17+0300\n"
+"POT-Creation-Date: 2026-12-28 10:51+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1379,7 +1379,22 @@ msgstr ""
 
 #: src/pardus_connector/errors.py
 #, python-brace-format
-msgid "{path} holds no key of this machine's computer account; the machine must be joined to the domain"
+msgid "this PC isn't joined to a domain: neither {path} nor Samba has a key of its computer account"
+msgstr ""
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
+msgid "this PC is joined to {domain}, but {path} has no key of its computer account. An administrator can correct that by joining the PC again"
+msgstr ""
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
+msgid "this PC is joined to {domain}, but Samba's settings can't be read. The command `testparm` shows what is wrong with them"
+msgstr ""
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
+msgid "this PC is joined to {domain}, but Samba can't make the key of its computer account: {reason}"
 msgstr ""
 
 #: src/pardus_connector/errors.py

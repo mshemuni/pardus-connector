@@ -12,6 +12,8 @@ from pardus_connector.utils import Fixer as _Fixer
 
 # The keys of the machine's computer account in Active Directory.
 KEYTAB = Path("/etc/krb5.keytab")
+# Samba's settings for where its `net` keeps files, all of which it may write to.
+SAMBA_DIRECTORIES = ("private dir", "lock directory", "state directory", "cache directory")
 
 # RSA key sizes in bits. A larger key takes minutes to make and gains nothing.
 KEY_SIZE = 2048

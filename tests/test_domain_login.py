@@ -9,7 +9,7 @@ import pytest
 from fakes import Dummy, FakeBackend, extra_acl, needs_setfacl
 from test_switching import ALICE, ANYONE, BOTH, BOB, CABLE, MACHINE, REFUSED, UIDS, WIFI, Logind, make, system  # noqa: F401
 
-from pardus_connector import login_hook, machine_password, package_removal, utils
+from pardus_connector import login_hook, package_removal, utils
 from pardus_connector.backends import State
 from pardus_connector.connectors import EapMethod, InnerMethod, Login, Scope, discover
 from pardus_connector.connectors import domain_login as domain_login_module
@@ -22,6 +22,7 @@ from pardus_connector.daemon.access import Access, Caller
 from pardus_connector.daemon.screen import Screen
 from pardus_connector.daemon.service import OpenFile, Service
 from pardus_connector.daemon.switching import Switcher
+from pardus_connector.enrollment import join
 from pardus_connector.errors import AccessDenied, CommandFailed, InvalidProfile, LoginDomainUnknown, NoLogin
 from pardus_connector.profiles import Profile, Profiles
 
@@ -135,16 +136,16 @@ def test_no_password_in_a_repr():
     ],
 )
 def test_the_domain_the_pc_has_joined(monkeypatch, sssd, realm, domain):
-    monkeypatch.setattr(machine_password, "sssd_domain", lambda: sssd)
-    assert machine_password.joined_domain(lambda command, variables: f"{realm}\n") == domain
+    monkeypatch.setattr(join, "sssd_domain", lambda: sssd)
+    assert join.joined_domain(lambda command, variables: f"{realm}\n") == domain
 
 
 def test_a_pc_without_samba_has_no_known_domain(monkeypatch):
     def run(command, variables):
         raise CommandFailed(command="testparm", status=127, output="not found")
 
-    monkeypatch.setattr(machine_password, "sssd_domain", lambda: None)
-    assert machine_password.joined_domain(run) is None
+    monkeypatch.setattr(join, "sssd_domain", lambda: None)
+    assert join.joined_domain(run) is None
 
 
 # --- the daemon ------------------------------------------------------------------------------------------------

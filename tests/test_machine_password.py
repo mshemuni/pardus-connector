@@ -10,6 +10,7 @@ from pardus_connector import machine_password as module
 from pardus_connector import utils
 from pardus_connector.enrollment import kerberos
 from pardus_connector.enrollment import utils as enrollment_utils
+from pardus_connector.enrollment.join import read_database
 from pardus_connector.enrollment.kerberos import Account
 from pardus_connector.errors import (
     CommandFailed,
@@ -20,7 +21,7 @@ from pardus_connector.errors import (
     SambaSecretsUnreadable,
     TdbMissing,
 )
-from pardus_connector.machine_password import machine_password, read_database
+from pardus_connector.machine_password import machine_password
 
 PASSWORD = "s3cret-machine-password"
 OLD = "0ld-machine-password"

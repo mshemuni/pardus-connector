@@ -6,6 +6,8 @@ import tomllib
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
+import pytest
+
 from pardus_connector import login_hook, user_enrollment
 from pardus_connector import utils as root_utils
 from pardus_connector.daemon import utils
@@ -15,6 +17,11 @@ from pardus_connector.gui import utils as gui_utils
 
 SYSTEM = Path(__file__).parents[1] / "system"
 LANG = "{http://www.w3.org/XML/1998/namespace}lang"
+
+
+@pytest.fixture(autouse=True)
+def not_joined():
+    """Instead of conftest's: the real paths are what is checked here."""
 
 
 def read_unit(name):

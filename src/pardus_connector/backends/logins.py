@@ -12,6 +12,9 @@ A switch may ask a PC that is connected to log in again. If it refuses that, Net
 says "connected" for ever (seen on 1.52, #108). Only wpa_supplicant's signal tells, so ``LoginWatcher`` follows
 that too.
 
+A cable that a Group Policy sets up may work without a login (Q108). NetworkManager then goes on when nobody has let
+the PC in for a while, refused or not, so for such a cable an address says nothing about the login. wpa_supplicant knows.
+
 Results are kept in memory: after a restart, a profile has none until its next login.
 """
 
@@ -23,7 +26,7 @@ from dataclasses import dataclass
 
 from pardus_connector import utils as root_utils
 from pardus_connector.backends import utils
-from pardus_connector.backends.supplicant import SupplicantLog, read_supplicant_log, refusal, refuses_us
+from pardus_connector.backends.supplicant import SupplicantLog, is_logged_in, read_supplicant_log, refusal, refuses_us
 
 log = logging.getLogger(__name__)
 
@@ -130,7 +133,9 @@ class LoginWatcher:
         in_background: Callable[[Callable[[], None]], None] = _in_background,
         changed: Callable[[], None] = lambda: None,
         status_changed: Callable[[], None] = lambda: None,
+        logged_in: Callable[[str], bool | None] = is_logged_in,
     ) -> None:
+        self._logged_in = logged_in
         self._changed = changed
         self._status_changed = status_changed
         self._logins = logins
@@ -257,6 +262,20 @@ class LoginWatcher:
                 if refused:
                     self._changed()
 
+    def _let_in(self, device: str, attempt: _Attempt, in_use: bool) -> None:
+        """NetworkManager went on after a login, or without one. Note that it worked, unless it was refused."""
+        interface, ended = self._interfaces.get(device, ""), time.time()
+        without = self._logged_in(interface) is False
+        if self._attempts.get(device) is not attempt or (without and not in_use):
+            return  # it is at the next one already, or an address has to show whether the cable works without a login
+        refused = refusal(self._supplicant_log(attempt.since, ended).split("\n"), interface, ended=True) if without else None
+        if refused is None:
+            self._logins.worked(attempt.uid)
+        else:
+            self._logins.asked_again(attempt.uid, refused=True)
+            log.warning("the network refused profile %s on %s, but the cable works without a login: %s", attempt.uid, interface, refused)  # fmt: skip
+            self._changed()  # the daemon may go back to a policy's earlier settings (#129)
+
     def _connecting(self, device: str, active: str, age: float = 0) -> None:
         uid = self._uuids.get(active)
         if uid:
@@ -273,7 +292,9 @@ class LoginWatcher:
         if attempt is None:
             return
         if utils.DEVICE_IP_CONFIG <= new <= utils.DEVICE_ACTIVATED:
-            self._logins.worked(attempt.uid)
+            in_use = new == utils.DEVICE_ACTIVATED
+            if in_use or self._logins.failure(attempt.uid) is not None:
+                self._in_background(lambda: self._let_in(device, attempt, in_use))
         elif new == utils.DEVICE_FAILED and (reason == utils.REASON_NO_SECRETS or reason in utils.REASON_TEXTS):
             interface = self._interfaces.get(device, "")
             failure = self._logins.failed(attempt.uid, utils.REASON_TEXTS.get(reason, ""))
@@ -289,6 +310,18 @@ class LoginWatcher:
                     self._changed()  # the daemon may put an older certificate back (#73)
 
             self._in_background(explain)
+        elif new == utils.DEVICE_FAILED and reason == utils.REASON_NO_ADDRESS:
+            interface, ended = self._interfaces.get(device, ""), time.time()
+
+            def look() -> None:
+                refused = refusal(self._supplicant_log(attempt.since, ended).split("\n"), interface, ended=True)
+                if refused is None:
+                    return  # the login has nothing to do with it
+                failure = self._logins.failed(attempt.uid, refused, refuses_us(refused))
+                log.warning("802.1X on %s with profile %s failed: %s", interface, attempt.uid, failure.reason)
+                self._changed()
+
+            self._in_background(look)
 
 
 def _explanation(refused: str | None, seconds: float) -> str:

@@ -12,6 +12,7 @@ from pardus_connector.client import Directory, DnsName, ProfileInfo
 from pardus_connector.connectors import Field, FieldKind, Scope
 from pardus_connector.connectors.ca import CA_FIELDS
 from pardus_connector.daemon import wire
+from pardus_connector.daemon.wire import PolicyState
 from pardus_connector.errors import AccessDenied, InvalidProfile
 from pardus_connector.group_policy.reader import PolicyReport
 from pardus_connector.presets import Presets
@@ -74,6 +75,9 @@ class FakeClient:
         self.directory = Directory("dc1.example.org")  # what Active Directory has (#124)
         self.asked = []  # the controllers that were asked for it
         self.report = PolicyReport("dc1.example.org", "CN=PC1,DC=example,DC=org", "")  # what Group Policy says (#125)
+        self.policy = PolicyState(True)  # what following it did (#129)
+        self.followed = []  # each controller that was to be asked, and whether only to look
+        self.set_aside = {}  # the names of the profiles, with the policy that is used instead
         self.presets = Presets(lambda: self.store.connectors)  # what an administrator set in SETTINGS_FILE (#128)
         self.seen = [Network(Target.wired("eno1"), True), Network(Target.wifi("Corp"), True, True)]  # the networks (#117)
 
@@ -89,7 +93,10 @@ class FakeClient:
     def profiles(self):
         self._called("profiles")
         return [
-            ProfileInfo(p.name, self.own(p), False, p.target, p.scope, p.user, p.connector, self.store.status(p))
+            ProfileInfo(
+                p.name, self.own(p), False, p.target, p.scope, p.user, p.connector, self.store.status(p), p.policy or "",
+                self.set_aside.get(p.name, ""),
+            )
             for p in self.store.all()
         ]
 
@@ -163,6 +170,15 @@ class FakeClient:
         if isinstance(self.report, Exception):
             raise self.report
         return self.report
+
+    def policy_state(self):
+        self._called("policy_state")
+        return self.policy
+
+    def update_policies(self, controller="", only_look=False):
+        self._called("update_policies")
+        self.followed.append((controller, only_look))
+        return self.policy
 
     def dns_name(self):
         self._called("dns_name")

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: pardus-connector 0.3.0\n"
 "Report-Msgid-Bugs-To: https://github.com/mshemuni/pardus-connector/issues\n"
-"POT-Creation-Date: 2026-12-28 10:51+0300\n"
+"POT-Creation-Date: 2026-12-28 12:34+0300\n"
 "PO-Revision-Date: 2026-12-18 11:52+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: Turkish\n"
@@ -60,6 +60,14 @@ msgstr "802.1X kimlik doğrulaması çok uzun sürdü"
 #: src/pardus_connector/backends/utils.py
 msgid "Carrier/link changed"
 msgstr "kablo takıldı ya da çıkarıldı"
+
+#: src/pardus_connector/backends/utils.py
+msgid "without an 802.1X login"
+msgstr "802.1X oturumu olmadan"
+
+#: src/pardus_connector/backends/utils.py
+msgid "the login was refused, but the cable works without it"
+msgstr "oturum açma isteği reddedildi, ama kablolu ağ oturum olmadan da çalışıyor"
 
 #: src/pardus_connector/backends/utils.py
 msgid "the device doesn't exist"
@@ -215,11 +223,6 @@ msgstr "BAĞLAYICI"
 msgid "STATUS"
 msgstr "DURUM"
 
-#: src/pardus_connector/cli/commands.py src/pardus_connector/frontends/pages.py
-#, python-brace-format
-msgid "{state} (broken file)"
-msgstr "{state} (dosyası bozuk)"
-
 #: src/pardus_connector/cli/commands.py
 msgid "Show the status of one profile, or of all."
 msgstr "Bir profilin ya da tüm profillerin durumunu gösterir."
@@ -238,11 +241,13 @@ msgid "Name: {name}"
 msgstr "Ad: {name}"
 
 #: src/pardus_connector/cli/commands.py
+#: src/pardus_connector/frontends/policies.py
 #, python-brace-format
 msgid "Network: {network}"
 msgstr "Ağ: {network}"
 
 #: src/pardus_connector/cli/commands.py
+#: src/pardus_connector/frontends/policies.py
 #, python-brace-format
 msgid "For: {owner}"
 msgstr "Kimin için: {owner}"
@@ -505,8 +510,8 @@ msgid "The request is over. pardus-connector requests another certificate in its
 msgstr "İstek sonlandırıldı. pardus-connector yeni sertifikayı günlük çalışmasında ister; hemen istemek için `pardus-connector certificate renew` kullanın."
 
 #: src/pardus_connector/cli/commands.py
-msgid "Show what Group Policy in Active Directory says about 802.1X, and which profiles it would give. It changes nothing."
-msgstr "Active Directory'deki Grup İlkesi'nin 802.1X için ne dediğini ve hangi profilleri oluşturacağını gösterir. Hiçbir şeyi değiştirmez."
+msgid "Show what Group Policy in Active Directory says about 802.1X, and which profiles it gives. That alone changes nothing: the profiles are kept up to date by themselves, or with `update`."
+msgstr "Active Directory'deki Grup İlkesi'nin 802.1X için ne dediğini ve hangi profilleri verdiğini gösterir. Tek başına hiçbir şeyi değiştirmez: profiller kendiliğinden ya da `update` ile güncellenir."
 
 #: src/pardus_connector/cli/commands.py
 msgid "Also list the policies that aren't about cable or Wi-Fi."
@@ -523,6 +528,22 @@ msgstr "Kullanılmayan ilkeler:"
 #: src/pardus_connector/cli/commands.py
 msgid "This only shows the policies. No profile was made or changed."
 msgstr "Burada ilkeler yalnızca gösterilir. Hiçbir profil oluşturulmadı ya da değiştirilmedi."
+
+#: src/pardus_connector/cli/commands.py
+msgid "Read Group Policy now, and make, change or remove the profiles that it gives. Settings that a network refused before are tried again."
+msgstr "Grup İlkesi'ni şimdi okur; verdiği profilleri oluşturur, değiştirir ya da kaldırır. Bir ağın daha önce reddettiği ayarlar yeniden denenir."
+
+#: src/pardus_connector/cli/commands.py
+msgid "Only show what would change."
+msgstr "Yalnızca nelerin değişeceğini gösterir."
+
+#: src/pardus_connector/cli/commands.py
+msgid "Nothing was changed. This is what would be:"
+msgstr "Hiçbir şey değiştirilmedi. Değişecek olanlar:"
+
+#: src/pardus_connector/cli/commands.py
+msgid "No policy sets up a network of this PC."
+msgstr "Bu bilgisayarın hiçbir ağını bir ilke ayarlamıyor."
 
 #: src/pardus_connector/cli/commands.py
 msgid "Correct a known problem outside pardus-connector, after asking. Each needs an administrator."
@@ -644,7 +665,8 @@ msgid "Not checked, because that needs an administrator: {names}"
 msgstr "Yönetici gerektirdiği için denetlenmedi: {names}"
 
 #: src/pardus_connector/cli/commands.py src/pardus_connector/daemon/service.py
-#: src/pardus_connector/frontends/filling.py src/pardus_connector/profiles.py
+#: src/pardus_connector/frontends/filling.py
+#: src/pardus_connector/group_policy/plan.py src/pardus_connector/profiles.py
 #, python-brace-format
 msgid "no connector named {connector} is installed"
 msgstr "{connector} adında bir bağlayıcı kurulu değil"
@@ -729,6 +751,16 @@ msgstr "hayır"
 #, python-brace-format
 msgid "Status: {status}"
 msgstr "Durum: {status}"
+
+#: src/pardus_connector/cli/commands.py
+#, python-brace-format
+msgid "From the Group Policy: {policy}"
+msgstr "Grup İlkesi'nden: {policy}"
+
+#: src/pardus_connector/cli/commands.py
+#, python-brace-format
+msgid "Set aside, because the Group Policy {policy} sets up this network."
+msgstr "Beklemeye alındı, çünkü bu ağı {policy} adlı Grup İlkesi ayarlıyor."
 
 #: src/pardus_connector/cli/__main__.py src/pardus_connector/gui/__main__.py
 #: src/pardus_connector/tui/__main__.py
@@ -874,7 +906,7 @@ msgid "must be a number"
 msgstr "sayı olmalı"
 
 #: src/pardus_connector/connectors/base.py
-#: src/pardus_connector/frontends/fields.py
+#: src/pardus_connector/frontends/fields.py src/pardus_connector/profiles.py
 msgid "must be yes or no"
 msgstr "evet ya da hayır olmalı"
 
@@ -1248,6 +1280,15 @@ msgstr "RADIUS sunucusunun sertifikasını doğrular. Bu doğrulama olmadan saht
 msgid "required to check the RADIUS server's certificate"
 msgstr "RADIUS sunucusunun sertifikasını doğrulamak için zorunlu"
 
+#: src/pardus_connector/daemon/following.py
+msgid "the profiles that somebody made for this network stay in use, because the policy's other login can't be used yet"
+msgstr "bu ağ için elle oluşturulmuş profiller kullanımda kalıyor, çünkü ilkenin öbür oturumu henüz kullanılamıyor"
+
+#: src/pardus_connector/daemon/service.py
+#, python-brace-format
+msgid "the Group Policy {policy} sets up this network, so no other profile would be used for it"
+msgstr "bu ağı {policy} adlı Grup İlkesi ayarlıyor; bu yüzden ağ için başka bir profil kullanılmaz"
+
 #: src/pardus_connector/daemon/service.py
 #, python-brace-format
 msgid "you can have only one cable profile, and you already have {other}"
@@ -1288,6 +1329,10 @@ msgstr "okunabilir bir dosya olmalı"
 #: src/pardus_connector/daemon/wire.py src/pardus_connector/profiles.py
 msgid "give exactly one of wired or wifi"
 msgstr "wired ya da wifi'den yalnızca birini verin"
+
+#: src/pardus_connector/daemon/wire.py src/pardus_connector/profiles.py
+msgid "a profile from a Group Policy is for the machine or for any user"
+msgstr "Grup İlkesi'nden gelen bir profil makine için ya da herhangi bir kullanıcı içindir"
 
 #: src/pardus_connector/errors.py
 msgid "pardus-connector failed"
@@ -1602,6 +1647,21 @@ msgstr "{name} adında bir profil yok"
 
 #: src/pardus_connector/errors.py
 #, python-brace-format
+msgid "it isn't known whether Group Policy is to be followed, because {path} can't be used: {reason}"
+msgstr "Grup İlkesi'ne uyulup uyulmayacağı bilinmiyor, çünkü {path} kullanılamıyor: {reason}"
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
+msgid "profile {name} is from the Group Policy {policy}, so it can't be changed or deleted on this PC"
+msgstr "{name} profili {policy} adlı Grup İlkesi'nden geliyor; bu yüzden bu bilgisayarda değiştirilemez ve silinemez"
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
+msgid "profile {name} is set aside, because the Group Policy {policy} sets up its network"
+msgstr "{name} profili beklemeye alındı, çünkü ağını {policy} adlı Grup İlkesi ayarlıyor"
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
 msgid "profile {name} can't be used as it is"
 msgstr "{name} profili bu haliyle kullanılamaz"
 
@@ -1897,8 +1957,8 @@ msgstr "Hâlâ önceki sertifikayı kullanan profiller: {profiles}"
 
 #: src/pardus_connector/frontends/notices.py
 #, python-brace-format
-msgid "Not logged in with yet, as they weren't in use: {profiles}"
-msgstr "Kullanımda olmadıkları için henüz bu sertifikayla oturum açmayan profiller: {profiles}"
+msgid "Not logged in with yet: {profiles}"
+msgstr "Henüz bu sertifikayla oturum açmayan profiller: {profiles}"
 
 #: src/pardus_connector/frontends/notices.py
 #, python-brace-format
@@ -1938,6 +1998,24 @@ msgstr "kilitli"
 #, python-brace-format
 msgid "Warning: {name} differs from what an administrator locked: {settings}. It keeps working, and gets the locked values the next time it is changed."
 msgstr "Uyarı: {name}, bir yöneticinin kilitlediği değerlerden farklı: {settings}. Çalışmaya devam eder ve bir sonraki değişikliğinde kilitli değerleri alır."
+
+#: src/pardus_connector/frontends/pages.py
+#, python-brace-format
+msgid "{policy}. The profile is changed there, and can't be changed or deleted on this PC."
+msgstr "{policy}. Profil orada değiştirilir; bu bilgisayarda değiştirilemez ve silinemez."
+
+#: src/pardus_connector/frontends/pages.py
+msgid "Group Policy"
+msgstr "Grup İlkesi"
+
+#: src/pardus_connector/frontends/pages.py
+#, python-brace-format
+msgid "The Group Policy {policy} sets up this network, so its own profile is used instead."
+msgstr "Bu ağı {policy} adlı Grup İlkesi ayarlıyor; bu yüzden onun kendi profili kullanılıyor."
+
+#: src/pardus_connector/frontends/pages.py
+msgid "Set aside"
+msgstr "Beklemede"
 
 #: src/pardus_connector/frontends/pages.py
 msgid "Showing the settings needs your password."
@@ -1986,6 +2064,38 @@ msgstr "izinleri anlaşılamıyor; bu yüzden bu bilgisayara yönelik değil say
 #: src/pardus_connector/frontends/policies.py
 msgid "another policy with the same kind of settings counts more"
 msgstr "aynı tür ayarları olan başka bir ilke önceliklidir"
+
+#: src/pardus_connector/frontends/policies.py
+msgid "new"
+msgstr "yeni"
+
+#: src/pardus_connector/frontends/policies.py
+msgid "changed"
+msgstr "değişti"
+
+#: src/pardus_connector/frontends/policies.py
+msgid "as before"
+msgstr "önceki gibi"
+
+#: src/pardus_connector/frontends/policies.py
+msgid "removed, because no policy sets it up any more"
+msgstr "kaldırıldı, çünkü artık hiçbir ilke onu ayarlamıyor"
+
+#: src/pardus_connector/frontends/policies.py
+msgid "set aside, because the policy's profile is used"
+msgstr "beklemeye alındı, çünkü ilkenin profili kullanılıyor"
+
+#: src/pardus_connector/frontends/policies.py
+msgid "in use again"
+msgstr "yeniden kullanımda"
+
+#: src/pardus_connector/frontends/policies.py
+msgid "not used, because it didn't work; it is tried again once the policy changes, or with `pardus-connector policy update`"
+msgstr "kullanılmıyor, çünkü çalışmadı; ilke değişince ya da `pardus-connector policy update` ile yeniden denenir"
+
+#: src/pardus_connector/frontends/policies.py
+msgid "can't be used as it is"
+msgstr "bu haliyle kullanılamaz"
 
 #: src/pardus_connector/frontends/policies.py
 msgid "a certificate (EAP-TLS)"
@@ -2059,6 +2169,10 @@ msgid "Names of the RADIUS server: {names}"
 msgstr "RADIUS sunucusunun adları: {names}"
 
 #: src/pardus_connector/frontends/policies.py
+msgid "Where the switch doesn't ask for a login, the cable doesn't work"
+msgstr "Anahtarın (switch) oturum istemediği yerde kablolu ağ çalışmaz"
+
+#: src/pardus_connector/frontends/policies.py
 #, python-brace-format
 msgid "Trusted CA for it, SHA-1: {fingerprint}"
 msgstr "Sunucu için güvenilen CA, SHA-1: {fingerprint}"
@@ -2107,6 +2221,48 @@ msgstr "{policy} (bağlı olduğu yer: {place})"
 msgid "it has no settings for cable or Wi-Fi"
 msgstr "kablolu ağ ya da Wi-Fi ile ilgili ayarı yok"
 
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Reason: {reason}"
+msgstr "Neden: {reason}"
+
+#: src/pardus_connector/frontends/policies.py
+msgid "A profile"
+msgstr "Bir profil"
+
+#: src/pardus_connector/frontends/policies.py
+msgid "An administrator switched off that networks are set up from Group Policy."
+msgstr "Bir yönetici, ağların Grup İlkesi'nden ayarlanmasını kapattı."
+
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Group Policy was last read on {time}."
+msgstr "Grup İlkesi en son {time} tarihinde okundu."
+
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Group Policy can't be read now: {reason}"
+msgstr "Grup İlkesi şu anda okunamıyor: {reason}"
+
+#: src/pardus_connector/frontends/policies.py
+msgid "never"
+msgstr "hiç"
+
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Warning: Group Policy can't be read, so profiles from it stay as they are: {reason} (last read: {time})"
+msgstr "Uyarı: Grup İlkesi okunamıyor; bu yüzden ondan gelen profiller olduğu gibi kalıyor: {reason} (son okuma: {time})"
+
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Warning: not everything about Group Policy is known: {reason}"
+msgstr "Uyarı: Grup İlkesi hakkında her şey bilinmiyor: {reason}"
+
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Warning: the Group Policy {policy} can't be used for {network}, {owner}: {reason}"
+msgstr "Uyarı: {policy} adlı Grup İlkesi {network}, {owner} için kullanılamıyor: {reason}"
+
 #: src/pardus_connector/frontends/texts.py
 #, python-brace-format
 msgid "{name} (cable)"
@@ -2120,6 +2276,21 @@ msgstr "{name} (kablosuz)"
 #: src/pardus_connector/frontends/texts.py
 msgid "users"
 msgstr "kullanıcılar"
+
+#: src/pardus_connector/frontends/texts.py
+#, python-brace-format
+msgid "{state} (broken file)"
+msgstr "{state} (dosyası bozuk)"
+
+#: src/pardus_connector/frontends/texts.py
+#, python-brace-format
+msgid "{state} (set aside by the policy {policy})"
+msgstr "{state} ({policy} ilkesi nedeniyle beklemede)"
+
+#: src/pardus_connector/frontends/texts.py
+#, python-brace-format
+msgid "{state} (from the policy {policy})"
+msgstr "{state} ({policy} ilkesinden)"
 
 #: src/pardus_connector/frontends/texts.py
 msgid "This needs a password that wasn't given, or you aren't allowed to do it."
@@ -2197,6 +2368,11 @@ msgstr "{name} sunucu adı bir desen; pardus-connector'a tam adlar gerekiyor"
 #: src/pardus_connector/group_policy/networks.py
 msgid "it doesn't say which CA the RADIUS server's certificate must come from, and pardus-connector needs it"
 msgstr "RADIUS sunucusunun sertifikasının hangi CA'dan gelmesi gerektiğini söylemiyor; pardus-connector'ın buna ihtiyacı var"
+
+#: src/pardus_connector/group_policy/plan.py
+#, python-brace-format
+msgid "it needs a certificate, but the policy {policy} says that PCs don't request certificates by themselves"
+msgstr "sertifika gerekiyor, ama {policy} ilkesine göre bilgisayarlar kendiliğinden sertifika istemiyor"
 
 #: src/pardus_connector/group_policy/reader.py
 msgid "the domain controller doesn't tell which site this PC is in, so policies for a site are missing here"
@@ -2358,6 +2534,10 @@ msgstr "bir yönetici bu ayarı okunamayan bir dosyaya kilitledi: {path}"
 #: src/pardus_connector/presets.py
 msgid "an administrator locked this setting, and it must have the locked value"
 msgstr "bu ayarı bir yönetici kilitledi; kilitlenen değer kullanılmalı"
+
+#: src/pardus_connector/profiles.py
+msgid "only for a profile from a Group Policy"
+msgstr "yalnızca Grup İlkesi'nden gelen bir profil için"
 
 #: src/pardus_connector/profiles.py
 msgid "not supported by this connector"

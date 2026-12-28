@@ -326,3 +326,10 @@ def test_a_user_without_a_home_directory(settings_file, own_file, monkeypatch):
     language(settings_file, "en")
     assert settings.user_file() is None
     assert chosen() == ("en", [])
+
+
+@pytest.mark.parametrize(("value", "follows", "logged"), [("no", False, 0), ("Off", False, 0), ("yes", True, 0), ("", True, 0), ("maybe", True, 1)])
+def test_whether_group_policy_is_followed(settings_file, caplog, value, follows, logged):
+    write(settings_file, f"[group_policy]\nfollow = {value}\n")
+    assert settings.load().follow_policies is follows
+    assert len(problems(caplog)) == logged

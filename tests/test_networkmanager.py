@@ -17,7 +17,8 @@ from pardus_connector.backends import Network, Owner, State, Status, Target, sup
 from pardus_connector.backends.logins import Logins
 from pardus_connector.backends.networkmanager import NetworkManager
 from pardus_connector.backends.supplicant import Result, run_command
-from pardus_connector.connectors import EapMethod, EapSettings, Login
+from pardus_connector.backends.utils import LOGIN_REFUSED, NO_LOGIN
+from pardus_connector.connectors import EapMethod, EapSettings, Login, Scope
 from pardus_connector.errors import AuthenticationFailed, AuthenticationTimeout, CommandFailed
 
 PASSWORD = "s3cret-pass"
@@ -83,6 +84,7 @@ class FakeNmcli:
         self.fail_reason = "9 (802.1X supplicant failed)"
         self.fail_error = "Error: Connection activation failed."
         self.supplicant_log = ""
+        self.logged_in = {}  # what wpa_supplicant says about a cable that is in use
         self.withheld = set()  # secrets NetworkManager stores but doesn't give back
         self.clock = 1797834000.0
         self.up_seconds = 0  # how long the next `connection up` calls take
@@ -91,6 +93,7 @@ class FakeNmcli:
         self.feed = None  # the messages as pardus-connector follows them, while it does
         self.down = threading.Event()
         self.reacted = threading.Event()  # pardus-connector has read every message, or has ended the login
+        self.fail_change = ""  # a `connection modify` with this in it fails
         self.calls = []
 
     # helpers for tests
@@ -103,8 +106,10 @@ class FakeNmcli:
     def profile(self, uid):
         return self.profiles[uid]["props"]
 
-    def add_foreign_profile(self, uid, name):
-        self.profiles[uid] = {"props": {"connection.id": name, "connection.uuid": uid}, "file": None}
+    def add_foreign_profile(self, uid, name, device="", part_of="", **props):
+        kind = {"connection.type": "802-3-ethernet", "connection.interface-name": device, "connection.slave-type": part_of}
+        props = {"connection.id": name, "connection.uuid": uid} | {key.replace("_", "-", 1).replace("_", "."): v for key, v in props.items()}
+        self.profiles[uid] = {"props": props, "kind": kind, "file": None}
 
     def activate(self, device, uid, state="100 (connected)"):
         """Make a profile active on a device, as if NetworkManager had connected it."""
@@ -164,6 +169,10 @@ class FakeNmcli:
                 return Result(0, "".join(f"{k}:{self._shown(k, v)}\n" for k, v in self.profile(uid).items()), "")
             case ["--terse", "--fields", "UUID,DEVICE", "connection", "show", "--active"]:
                 return Result(0, "".join(f"{uid}:{escape(dev)}\n" for dev, uid in self.active.items()), "")
+            case ["--terse", "--fields", names, "connection", "show", *uuids] if uuids and names.startswith("connection.uuid,"):
+                found = [self.profiles[uid] for uid in uuids if uid in self.profiles]
+                texts = ["".join(f"{k}:{(p['kind'] | p['props']).get(k, '')}\n" for k in names.split(",")) for p in found]
+                return Result(0 if len(found) == len(uuids) else 10, "\n".join(texts), "")  # with an empty line between two
             case ["--terse", "--fields", "UUID", "connection", "show"]:
                 return Result(0, "".join(f"{uid}\n" for uid in self.profiles), "")
             case ["--terse", "--fields", "UUID,FILENAME", "connection", "show"]:
@@ -186,11 +195,15 @@ class FakeNmcli:
             case ["connection", "add", *rest]:
                 props = dict(zip(rest[::2], rest[1::2]))
                 uid, name = props.pop("connection.uuid"), props.pop("con-name")
-                self.profiles[uid] = {"props": {"connection.id": name, "connection.uuid": uid}, "file": None}
+                kind = {"connection.type": "802-3-ethernet" if props["type"] == "ethernet" else "802-11-wireless"}
+                kind["connection.interface-name"] = props["ifname"].removeprefix("*")
+                self.profiles[uid] = {"props": {"connection.id": name, "connection.uuid": uid}, "kind": kind, "file": None}
                 self.profile(uid).update({k: v for k, v in props.items() if k not in ("type", "ifname")})
                 self._save(uid)
                 return ok
             case ["connection", "modify", "uuid", uid, *rest]:
+                if self.fail_change and any(self.fail_change in each for each in rest):
+                    return Result(2, "", "Error: failed to modify the connection.")
                 changes = dict(zip(rest[::2], rest[1::2]))
                 if changes.get(RAW) == "":
                     del changes[RAW]  # nmcli says nothing, but the bytes stay (seen on 1.52, #108)
@@ -209,7 +222,8 @@ class FakeNmcli:
                 self._save(uid)
                 return Result(0, "".join(f"nmcli> {line}\n" for line in lines), "")
             case ["connection", "delete", "uuid", uid]:
-                self.profiles.pop(uid)["file"].unlink()
+                file = self.profiles.pop(uid)["file"]
+                file.unlink() if file else None
                 for dev in [dev for dev, active in self.active.items() if active == uid]:
                     del self.active[dev]
                     self.devices[dev][1:] = ["disconnected", ""]
@@ -291,6 +305,7 @@ def backend(fake, logins):
         supplicant_log=lambda since, until: fake.supplicant_log,
         supplicant_feed=fake.follow,
         logins=logins,
+        logged_in=fake.logged_in.get,
     )
 
 
@@ -1555,3 +1570,169 @@ def test_a_login_with_a_certificate_is_stored_for_that_person_alone(fake, backen
     assert backend.apply(WIRED, ANY_USER, settings, connect=False) is False
     assert backend.apply(WIRED, ANY_USER, ttls(password="the-password", person="alice"), connect=False) is True
     assert backend.stored_login(WIRED, ANY_USER).client_cert is None and not backup_dir.exists()
+
+
+# --- a Group Policy's profile (#129) ------------------------------------------------------------------
+
+POLICY, POLICY_USERS = Owner(Scope.MACHINE, policy=True), Owner(Scope.USER, policy=True)
+OTHER = "c06cdc02-49c1-3f48-86cc-6eca72bd5310"
+
+
+def test_a_policys_profile_is_another_one(fake, backend):
+    backend.apply(WIRED, MACHINE, ttls())
+    backend.apply(WIRED, POLICY, ttls(identity="pc1", optional=True))
+    mine, policys = (fake.profile(backend.profile_uuid(WIRED, owner)) for owner in (MACHINE, POLICY))
+    assert policys["connection.id"] == "pardus-connector-eno1 (pc1, group policy)"
+    assert backend.profile_name(WIFI, POLICY_USERS) == "Corp (users, group policy)"
+    assert (mine["802-1x.identity"], policys["802-1x.identity"]) == ("alice@example.org", "pc1")
+    assert (policys["802-1x.optional"], policys["802-1x.auth-timeout"]) == ("yes", "15")
+    assert "802-1x.optional" not in mine and mine["802-1x.auth-timeout"] == "75"
+
+
+def test_a_policy_names_no_user():
+    with pytest.raises(ValueError):
+        Owner(Scope.USER, "alice", policy=True)
+    assert [str(owner) for owner in (MACHINE, POLICY, ALICE, POLICY_USERS)] == ["machine", "machine+policy", "user:alice", "user:*+policy"]
+
+
+def test_an_enforced_policy_needs_a_login(fake, backend):
+    backend.apply(WIRED, POLICY, ttls())
+    props = fake.profile(backend.profile_uuid(WIRED, POLICY))
+    assert (props["802-1x.optional"], props["802-1x.auth-timeout"]) == ("no", "75")
+
+
+def test_wifi_never_works_without_a_login(fake, backend):
+    backend.apply(WIFI, POLICY, tls())
+    assert "802-1x.optional" not in fake.profile(backend.profile_uuid(WIFI, POLICY))
+
+
+@pytest.mark.parametrize(("owner", "autoconnect"), [(MACHINE, "yes"), (ALICE, "no")])
+def test_a_profile_is_set_aside_and_used_again(fake, backend, backup_dir, owner, autoconnect):
+    backend.apply(WIRED, owner, ttls())
+    uid = backend.profile_uuid(WIRED, owner)
+    assert backend.status(WIRED, owner).state is State.CONNECTED
+
+    assert backend.set_aside(WIRED, owner, True)
+    assert fake.profile(uid)["connection.autoconnect"] == "no"
+    assert fake.active == {}
+    assert backup_dir.exists() is (owner == MACHINE)  # nothing in the file changed for the other
+    calls = len(fake.calls)
+    assert not backend.set_aside(WIRED, owner, True)
+    assert not [args for args, _ in fake.calls[calls:] if args[0] == "connection"]
+
+    assert backend.set_aside(WIRED, owner, False) is (owner == MACHINE)
+    assert fake.profile(uid)["connection.autoconnect"] == autoconnect
+
+
+def test_nothing_to_set_aside(backend):
+    assert not backend.set_aside(WIRED, MACHINE, True)
+
+
+def test_new_settings_for_a_profile_that_is_set_aside(fake, backend):
+    backend.apply(WIRED, MACHINE, ttls())
+    backend.set_aside(WIRED, MACHINE, True)
+    assert backend.apply(WIRED, MACHINE, ttls(identity="new"), connect=False, aside=True)
+    props = fake.profile(backend.profile_uuid(WIRED, MACHINE))
+    assert (props["802-1x.identity"], props["connection.autoconnect"]) == ("new", "no")
+    assert not backend.apply(WIRED, MACHINE, ttls(identity="new"), connect=False, aside=True)
+
+
+def test_the_cable_sockets(fake, backend, monkeypatch, tmp_path):
+    """Those of the PC, also with the cable out, but not virtual ones, nor those that belong to something bigger."""
+    monkeypatch.setattr(nm_module.Checker, "is_real_interface", staticmethod(lambda name: name != "veth0"))
+    fake.devices |= {
+        "enx1": ["ethernet", "unavailable", ""], "veth0": ["ethernet", "connected", "x"],
+        "eno2": ["ethernet", "unmanaged", ""], "eno3": ["ethernet", "disconnected", ""],
+    }  # fmt: skip
+    fake.add_foreign_profile(OTHER, "bridge port", device="eno3", part_of="bridge")
+    assert backend.cables() == {
+        Target.wired("eno1"): True, Target.wired("enx1"): True, Target.wired("eno3"): False, Target.wired("veth0"): False,
+    }  # fmt: skip
+
+
+def test_a_real_interface(monkeypatch, tmp_path):
+    from pardus_connector.backends import utils as backend_utils
+
+    virtual = tmp_path / "devices" / "virtual"
+    for path in (virtual / "net" / "veth0", tmp_path / "devices" / "pci" / "net" / "eno1"):
+        path.mkdir(parents=True)
+    interfaces = tmp_path / "net"
+    interfaces.mkdir()
+    (interfaces / "veth0").symlink_to(virtual / "net" / "veth0")
+    (interfaces / "eno1").symlink_to(tmp_path / "devices" / "pci" / "net" / "eno1")
+    monkeypatch.setattr(backend_utils, "INTERFACES_DIR", interfaces)
+    monkeypatch.setattr(backend_utils, "VIRTUAL_DEVICES_DIR", virtual)
+    assert [backend_utils.Checker.is_real_interface(name) for name in ("eno1", "veth0", "gone", "../eno1")] == [True, False, False, False]
+
+
+FIXED = {"ipv4.method": "manual", "ipv4.addresses": "10.0.0.5/24", "ipv4.gateway": "10.0.0.1", "ipv6.method": "ignore"}
+
+
+def test_a_policys_profile_takes_over_a_fixed_address(fake, backend):
+    fake.add_foreign_profile(OTHER, "Kablolu", device="eno1")
+    fake.profile(OTHER).update(FIXED)
+    fake.activate("eno1", OTHER)
+    backend.apply(WIRED, POLICY, ttls())
+    assert FIXED.items() <= fake.profile(backend.profile_uuid(WIRED, POLICY)).items()
+    calls = len(fake.calls)
+    fake.profile(OTHER)["ipv4.addresses"] = "10.0.0.9/24"  # only once: afterwards it is changed in the policy's own
+    backend.apply(WIRED, POLICY, ttls(identity="new"))
+    assert not [args for args, _ in fake.calls[calls:] if "ipv4.addresses" in args]
+
+
+def test_the_address_of_the_connection_that_was_used_last(fake, backend):
+    for number, (device, time, part_of) in enumerate([("eno1", 5, ""), ("eno1", 900, ""), ("eno1", 999, "bridge"), ("eno2", 990, "")]):
+        uid = f"{OTHER[:-1]}{number}"
+        fake.add_foreign_profile(uid, "x", device=device, part_of=part_of)
+        fake.profile(uid).update({"ipv4.method": "manual", "ipv4.addresses": f"10.0.0.{number}/24", "connection.timestamp": str(time)})
+    backend.apply(WIRED, POLICY, ttls(), connect=False)
+    assert fake.profile(backend.profile_uuid(WIRED, POLICY))["ipv4.addresses"] == "10.0.0.1/24"
+
+
+def test_without_its_address_there_is_no_new_connection(fake, backend):
+    fake.add_foreign_profile(OTHER, "Kablolu", device="eno1")
+    fake.profile(OTHER).update(FIXED)
+    fake.activate("eno1", OTHER)
+    fake.fail_change = "ipv4.addresses"
+    with pytest.raises(CommandFailed):
+        backend.apply(WIRED, POLICY, ttls())
+    assert list(fake.profiles) == [OTHER] and fake.active == {"eno1": OTHER}
+
+
+def test_somebodys_own_profile_doesnt_take_over_an_address(fake, backend):
+    """It never did, so that nobody is surprised (1.7)."""
+    fake.add_foreign_profile(OTHER, "Kablolu", device="eno1")
+    fake.profile(OTHER).update(FIXED)
+    backend.apply(WIRED, MACHINE, ttls())
+    assert fake.profile(backend.profile_uuid(WIRED, MACHINE))["ipv4.method"] == "auto"
+
+
+@pytest.mark.parametrize(("logged_in", "reason"), [(True, ""), (False, NO_LOGIN), (None, "")])
+def test_a_cable_that_works_without_a_login_says_so(fake, backend, logged_in, reason):
+    fake.logged_in = {"eno1": logged_in}
+    backend._logged_in = fake.logged_in.get
+    backend.apply(WIRED, POLICY, ttls(optional=True))
+    status = backend.status(WIRED, POLICY)
+    assert status == Status(State.CONNECTED, reason)
+    assert (status.has_used_login, status.is_logged_in, status.is_wrong) == (not reason, not reason, False)
+
+
+@pytest.mark.parametrize("text", [REFUSED, REFUSED_BY_POLICY])
+def test_a_refusal_on_a_cable_that_works_all_the_same(fake, backend, logins, caplog, text):
+    fake.supplicant_log = text
+    backend._logged_in = {"eno1": False}.get
+    backend.apply(WIRED, POLICY, ttls(optional=True))
+    status = backend.status(WIRED, POLICY)
+    assert status == Status(State.CONNECTED, LOGIN_REFUSED, refused=True)
+    assert (status.has_used_login, status.is_logged_in, status.is_wrong) == (False, False, True)
+
+
+def test_a_refusal_where_the_port_stays_shut(fake, backend):
+    """NetworkManager only notices that there is no address, and the RADIUS policy's refusal is no event (Q80)."""
+    fake.up_results, fake.supplicant_log = [4], REFUSED_BY_POLICY
+    fake.fail_reason = "5 (IP configuration could not be reserved)"
+    with pytest.raises(AuthenticationFailed):
+        backend.apply(WIRED, POLICY, ttls(optional=True))
+    fake.up_results, fake.supplicant_log = [4], ""
+    with pytest.raises(CommandFailed):
+        backend.connect(WIRED, POLICY)

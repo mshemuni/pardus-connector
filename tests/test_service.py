@@ -779,7 +779,7 @@ def test_changes_run_one_at_a_time_and_status_answers_meanwhile(service, profile
     started, go_on, order = threading.Event(), threading.Event(), []
     real_apply = backend.apply
 
-    def slow_apply(target, owner, settings, connect):
+    def slow_apply(target, owner, settings, connect, aside):
         order.append(f"start {target}")
         started.set()
         assert go_on.wait(10)

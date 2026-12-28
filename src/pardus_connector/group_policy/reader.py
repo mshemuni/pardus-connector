@@ -157,24 +157,26 @@ class _Reader:
     def _networks(self, kind: TargetKind, policy: GroupPolicy) -> list[PolicyNetwork]:
         """The networks of one policy. One without any is given too, with the reason."""
 
-        def nothing(message: str, **values: object) -> list[PolicyNetwork]:
-            return [PolicyNetwork(policy, NetworkSettings(kind, problems=(Problem("network", message, values),)))]
+        def nothing(message: str, clear: bool = False, **values: object) -> list[PolicyNetwork]:
+            # With a condition that nobody can check here, another policy could count instead, so nothing is clear.
+            problems = (Problem("network", message, values),)
+            return [PolicyNetwork(policy, NetworkSettings(kind, problems=problems, nothing=clear and not policy.filtered))]
 
         texts = self._entries(utils.WIRED if kind is TargetKind.WIRED else utils.WIRELESS, policy)
         if not texts:
             if kind is TargetKind.WIFI and self._entries(utils.WIRELESS_OLD, policy):
                 return nothing(N_("it has only the old form for Windows XP, which pardus-connector doesn't read"))
-            return nothing(N_("it has no network"))
+            return nothing(N_("it has no network"), clear=True)
         try:
             name, found = read_networks(kind, texts[0])  # Windows takes the first one too
         except ValueError as error:
             log.warning("the Group Policy %r can't be read: %s", policy.name, error)
             return nothing(N_("it can't be read: {reason}"), reason=str(error))
         if not found:
-            return nothing(N_("it has no network"))
+            return nothing(N_("it has no network"), clear=True)
         if policy.filtered:
             problem = Problem("policy", N_("it has a WMI filter, a condition that only Windows can check, so it may not be meant for this PC"))
-            found = [dataclasses.replace(each, problems=(problem, *each.problems)) for each in found]
+            found = [dataclasses.replace(each, problems=(problem, *each.problems), nothing=False) for each in found]
         return [PolicyNetwork(policy, each, name) for each in found]
 
     def _registry(self, policies: list[GroupPolicy]) -> list[tuple[GroupPolicy, RegistrySettings]]:

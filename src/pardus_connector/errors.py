@@ -585,6 +585,27 @@ class ProfileNotFound(PardusConnectorError):
     template = N_("there is no profile named {name}")
 
 
+class SettingsNotRead(PardusConnectorError):
+    """The settings file is damaged, and could say that no policy is to be followed (#129). Values: ``path``, ``reason``."""
+
+    code = "settings-not-read"
+    template = N_("it isn't known whether Group Policy is to be followed, because {path} can't be used: {reason}")
+
+
+class FromGroupPolicy(PardusConnectorError):
+    """A profile from a Group Policy is changed there, not on the PC (#129). Values: ``name``, ``policy``."""
+
+    code = "from-group-policy"
+    template = N_("profile {name} is from the Group Policy {policy}, so it can't be changed or deleted on this PC")
+
+
+class SetAside(PardusConnectorError):
+    """A Group Policy sets up the profile's network, so its own profile is used (Q109). Values: ``name``, ``policy``."""
+
+    code = "set-aside"
+    template = N_("profile {name} is set aside, because the Group Policy {policy} sets up its network")
+
+
 class InvalidProfile(PardusConnectorError):
     """A profile can't be saved or applied as it is. Values: ``name``.
 

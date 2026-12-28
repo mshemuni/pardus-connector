@@ -102,6 +102,9 @@ class EapSettings:
     with (#113), or the certificate is that person's (#116). Then only they may
     use the connection, and no copy of it is ever kept.
 
+    With ``optional``, a cable also works where nothing asks for 802.1X, as a
+    Group Policy that doesn't enforce it says (Q108).
+
     Secrets are left out of ``repr``, so they can't leak into logs.
     """
 
@@ -117,6 +120,7 @@ class EapSettings:
     server_name: str | None = None
     check_server: bool = True
     person: str | None = None
+    optional: bool = False
 
     def __post_init__(self) -> None:
         # Accept plain strings, as connectors read them from settings.

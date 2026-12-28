@@ -636,7 +636,7 @@ def test_a_failed_change_to_someone_elses_profile_doesnt_disturb_alice(daemon):
     daemon.add(MACHINE, ALICE, BOB, targets=[CABLE])
     daemon.after(daemon.logind.log_in, "alice")
 
-    def apply(target, owner, settings, connect):
+    def apply(target, owner, settings, connect, aside):
         raise CommandFailed(command="nmcli", status=1, output="x")
 
     daemon.backend.apply = apply

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: pardus-connector 0.3.0\n"
 "Report-Msgid-Bugs-To: https://github.com/mshemuni/pardus-connector/issues\n"
-"POT-Creation-Date: 2026-12-28 10:51+0300\n"
+"POT-Creation-Date: 2026-12-28 12:34+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -59,6 +59,14 @@ msgstr ""
 
 #: src/pardus_connector/backends/utils.py
 msgid "Carrier/link changed"
+msgstr ""
+
+#: src/pardus_connector/backends/utils.py
+msgid "without an 802.1X login"
+msgstr ""
+
+#: src/pardus_connector/backends/utils.py
+msgid "the login was refused, but the cable works without it"
 msgstr ""
 
 #: src/pardus_connector/backends/utils.py
@@ -215,11 +223,6 @@ msgstr ""
 msgid "STATUS"
 msgstr ""
 
-#: src/pardus_connector/cli/commands.py src/pardus_connector/frontends/pages.py
-#, python-brace-format
-msgid "{state} (broken file)"
-msgstr ""
-
 #: src/pardus_connector/cli/commands.py
 msgid "Show the status of one profile, or of all."
 msgstr ""
@@ -238,11 +241,13 @@ msgid "Name: {name}"
 msgstr ""
 
 #: src/pardus_connector/cli/commands.py
+#: src/pardus_connector/frontends/policies.py
 #, python-brace-format
 msgid "Network: {network}"
 msgstr ""
 
 #: src/pardus_connector/cli/commands.py
+#: src/pardus_connector/frontends/policies.py
 #, python-brace-format
 msgid "For: {owner}"
 msgstr ""
@@ -505,7 +510,7 @@ msgid "The request is over. pardus-connector requests another certificate in its
 msgstr ""
 
 #: src/pardus_connector/cli/commands.py
-msgid "Show what Group Policy in Active Directory says about 802.1X, and which profiles it would give. It changes nothing."
+msgid "Show what Group Policy in Active Directory says about 802.1X, and which profiles it gives. That alone changes nothing: the profiles are kept up to date by themselves, or with `update`."
 msgstr ""
 
 #: src/pardus_connector/cli/commands.py
@@ -522,6 +527,22 @@ msgstr ""
 
 #: src/pardus_connector/cli/commands.py
 msgid "This only shows the policies. No profile was made or changed."
+msgstr ""
+
+#: src/pardus_connector/cli/commands.py
+msgid "Read Group Policy now, and make, change or remove the profiles that it gives. Settings that a network refused before are tried again."
+msgstr ""
+
+#: src/pardus_connector/cli/commands.py
+msgid "Only show what would change."
+msgstr ""
+
+#: src/pardus_connector/cli/commands.py
+msgid "Nothing was changed. This is what would be:"
+msgstr ""
+
+#: src/pardus_connector/cli/commands.py
+msgid "No policy sets up a network of this PC."
 msgstr ""
 
 #: src/pardus_connector/cli/commands.py
@@ -644,7 +665,8 @@ msgid "Not checked, because that needs an administrator: {names}"
 msgstr ""
 
 #: src/pardus_connector/cli/commands.py src/pardus_connector/daemon/service.py
-#: src/pardus_connector/frontends/filling.py src/pardus_connector/profiles.py
+#: src/pardus_connector/frontends/filling.py
+#: src/pardus_connector/group_policy/plan.py src/pardus_connector/profiles.py
 #, python-brace-format
 msgid "no connector named {connector} is installed"
 msgstr ""
@@ -728,6 +750,16 @@ msgstr ""
 #: src/pardus_connector/cli/commands.py
 #, python-brace-format
 msgid "Status: {status}"
+msgstr ""
+
+#: src/pardus_connector/cli/commands.py
+#, python-brace-format
+msgid "From the Group Policy: {policy}"
+msgstr ""
+
+#: src/pardus_connector/cli/commands.py
+#, python-brace-format
+msgid "Set aside, because the Group Policy {policy} sets up this network."
 msgstr ""
 
 #: src/pardus_connector/cli/__main__.py src/pardus_connector/gui/__main__.py
@@ -874,7 +906,7 @@ msgid "must be a number"
 msgstr ""
 
 #: src/pardus_connector/connectors/base.py
-#: src/pardus_connector/frontends/fields.py
+#: src/pardus_connector/frontends/fields.py src/pardus_connector/profiles.py
 msgid "must be yes or no"
 msgstr ""
 
@@ -1248,6 +1280,15 @@ msgstr ""
 msgid "required to check the RADIUS server's certificate"
 msgstr ""
 
+#: src/pardus_connector/daemon/following.py
+msgid "the profiles that somebody made for this network stay in use, because the policy's other login can't be used yet"
+msgstr ""
+
+#: src/pardus_connector/daemon/service.py
+#, python-brace-format
+msgid "the Group Policy {policy} sets up this network, so no other profile would be used for it"
+msgstr ""
+
 #: src/pardus_connector/daemon/service.py
 #, python-brace-format
 msgid "you can have only one cable profile, and you already have {other}"
@@ -1287,6 +1328,10 @@ msgstr ""
 
 #: src/pardus_connector/daemon/wire.py src/pardus_connector/profiles.py
 msgid "give exactly one of wired or wifi"
+msgstr ""
+
+#: src/pardus_connector/daemon/wire.py src/pardus_connector/profiles.py
+msgid "a profile from a Group Policy is for the machine or for any user"
 msgstr ""
 
 #: src/pardus_connector/errors.py
@@ -1602,6 +1647,21 @@ msgstr ""
 
 #: src/pardus_connector/errors.py
 #, python-brace-format
+msgid "it isn't known whether Group Policy is to be followed, because {path} can't be used: {reason}"
+msgstr ""
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
+msgid "profile {name} is from the Group Policy {policy}, so it can't be changed or deleted on this PC"
+msgstr ""
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
+msgid "profile {name} is set aside, because the Group Policy {policy} sets up its network"
+msgstr ""
+
+#: src/pardus_connector/errors.py
+#, python-brace-format
 msgid "profile {name} can't be used as it is"
 msgstr ""
 
@@ -1897,7 +1957,7 @@ msgstr ""
 
 #: src/pardus_connector/frontends/notices.py
 #, python-brace-format
-msgid "Not logged in with yet, as they weren't in use: {profiles}"
+msgid "Not logged in with yet: {profiles}"
 msgstr ""
 
 #: src/pardus_connector/frontends/notices.py
@@ -1937,6 +1997,24 @@ msgstr ""
 #: src/pardus_connector/frontends/notices.py
 #, python-brace-format
 msgid "Warning: {name} differs from what an administrator locked: {settings}. It keeps working, and gets the locked values the next time it is changed."
+msgstr ""
+
+#: src/pardus_connector/frontends/pages.py
+#, python-brace-format
+msgid "{policy}. The profile is changed there, and can't be changed or deleted on this PC."
+msgstr ""
+
+#: src/pardus_connector/frontends/pages.py
+msgid "Group Policy"
+msgstr ""
+
+#: src/pardus_connector/frontends/pages.py
+#, python-brace-format
+msgid "The Group Policy {policy} sets up this network, so its own profile is used instead."
+msgstr ""
+
+#: src/pardus_connector/frontends/pages.py
+msgid "Set aside"
 msgstr ""
 
 #: src/pardus_connector/frontends/pages.py
@@ -1985,6 +2063,38 @@ msgstr ""
 
 #: src/pardus_connector/frontends/policies.py
 msgid "another policy with the same kind of settings counts more"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+msgid "new"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+msgid "changed"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+msgid "as before"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+msgid "removed, because no policy sets it up any more"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+msgid "set aside, because the policy's profile is used"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+msgid "in use again"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+msgid "not used, because it didn't work; it is tried again once the policy changes, or with `pardus-connector policy update`"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+msgid "can't be used as it is"
 msgstr ""
 
 #: src/pardus_connector/frontends/policies.py
@@ -2059,6 +2169,10 @@ msgid "Names of the RADIUS server: {names}"
 msgstr ""
 
 #: src/pardus_connector/frontends/policies.py
+msgid "Where the switch doesn't ask for a login, the cable doesn't work"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
 #, python-brace-format
 msgid "Trusted CA for it, SHA-1: {fingerprint}"
 msgstr ""
@@ -2107,6 +2221,48 @@ msgstr ""
 msgid "it has no settings for cable or Wi-Fi"
 msgstr ""
 
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Reason: {reason}"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+msgid "A profile"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+msgid "An administrator switched off that networks are set up from Group Policy."
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Group Policy was last read on {time}."
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Group Policy can't be read now: {reason}"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+msgid "never"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Warning: Group Policy can't be read, so profiles from it stay as they are: {reason} (last read: {time})"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Warning: not everything about Group Policy is known: {reason}"
+msgstr ""
+
+#: src/pardus_connector/frontends/policies.py
+#, python-brace-format
+msgid "Warning: the Group Policy {policy} can't be used for {network}, {owner}: {reason}"
+msgstr ""
+
 #: src/pardus_connector/frontends/texts.py
 #, python-brace-format
 msgid "{name} (cable)"
@@ -2119,6 +2275,21 @@ msgstr ""
 
 #: src/pardus_connector/frontends/texts.py
 msgid "users"
+msgstr ""
+
+#: src/pardus_connector/frontends/texts.py
+#, python-brace-format
+msgid "{state} (broken file)"
+msgstr ""
+
+#: src/pardus_connector/frontends/texts.py
+#, python-brace-format
+msgid "{state} (set aside by the policy {policy})"
+msgstr ""
+
+#: src/pardus_connector/frontends/texts.py
+#, python-brace-format
+msgid "{state} (from the policy {policy})"
 msgstr ""
 
 #: src/pardus_connector/frontends/texts.py
@@ -2196,6 +2367,11 @@ msgstr ""
 
 #: src/pardus_connector/group_policy/networks.py
 msgid "it doesn't say which CA the RADIUS server's certificate must come from, and pardus-connector needs it"
+msgstr ""
+
+#: src/pardus_connector/group_policy/plan.py
+#, python-brace-format
+msgid "it needs a certificate, but the policy {policy} says that PCs don't request certificates by themselves"
 msgstr ""
 
 #: src/pardus_connector/group_policy/reader.py
@@ -2357,6 +2533,10 @@ msgstr ""
 
 #: src/pardus_connector/presets.py
 msgid "an administrator locked this setting, and it must have the locked value"
+msgstr ""
+
+#: src/pardus_connector/profiles.py
+msgid "only for a profile from a Group Policy"
 msgstr ""
 
 #: src/pardus_connector/profiles.py

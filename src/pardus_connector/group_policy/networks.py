@@ -34,6 +34,8 @@ class NetworkSettings:
     anonymous_identity: str = ""
     problems: tuple[Problem, ...] = ()
     unused: tuple[str, ...] = ()
+    enforced: bool = False  # on a cable without a login, there is no network (Q108)
+    nothing: bool = False  # the policy is clear, but there is nothing in it for 802.1X. ``problems`` say what it is
 
 
 class _Builder(ElementTree.TreeBuilder):
@@ -100,14 +102,15 @@ def _network(kind: TargetKind, root: Element) -> NetworkSettings:
             ssids, problems = _wifi(root)
         if not _boolean(root, "OneXEnabled" if kind is TargetKind.WIRED else "useOneX", False):
             problems = [Problem("network", N_("it doesn't use 802.1X, so pardus-connector has nothing to do for it"))]
-            return NetworkSettings(kind, label, ssids, problems=tuple(problems), unused=unused)
+            return NetworkSettings(kind, label, ssids, problems=tuple(problems), unused=unused, nothing=True)
+        enforced = kind is TargetKind.WIRED and _boolean(root, "OneXEnforced", False)
         logins, more = _logins(root)
         method, server_names, roots, anonymous, eap_problems = _eap(root)
     except ValueError as error:
         problems = [Problem("network", N_("it can't be understood: {reason}"), {"reason": Fixer.to_line(str(error))})]
         return NetworkSettings(kind, label, ssids, problems=tuple(problems), unused=unused)
     problems = (*problems, *more, *eap_problems)
-    return NetworkSettings(kind, label, ssids, method, logins, server_names, roots, anonymous, problems, unused)
+    return NetworkSettings(kind, label, ssids, method, logins, server_names, roots, anonymous, problems, unused, enforced)
 
 
 def _wifi(root: Element) -> tuple[tuple[str, ...], list[Problem]]:

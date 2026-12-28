@@ -135,16 +135,6 @@ sudo pardus-connector create office --machine --wired eno1 --connector scep-cert
 - An address with `http` is fine: the request is encrypted for the server's certificate. pardus-connector sends nothing unless that is the issuing CA's own, or one that this CA made for handling requests. If your server's certificate is another one, give it with `--scep-cert`.
 - For an address with `https`, the PC itself has to trust the server's certificate, as it does for web pages.
 
-If your organization sets up 802.1X for its Windows PCs with Group Policy, this shows what those policies say for this PC, and which profiles they would give. It changes nothing:
-
-```bash
-sudo pardus-connector policy
-```
-
-- It shows the login method, the RADIUS server's name, the trusted CAs and the Wi-Fi names, and what pardus-connector can't use, with the reason. `--all` also lists the policies that aren't about cable or Wi-Fi.
-- As on Windows, only the strongest policy that is meant for this PC counts, for cable and for Wi-Fi each. A limit to a group counts too. A policy with a WMI filter is marked, because only Windows can check such a condition.
-- pardus-connector makes no profiles from the policies yet.
-
 If Active Directory has only the machine's short name, the CA would put that name in the certificate, so pardus-connector requests none. An administrator can correct it, after a yes/no question:
 
 ```bash
@@ -198,6 +188,39 @@ sudo pardus-connector certificate clear --user alice
 ```
 
 `pardus-connector create` asks for the password, which is never accepted as an argument. `pardus-connector --help` lists every command.
+
+## Networks from Group Policy
+
+If your organization sets up 802.1X for its Windows PCs with Group Policy, a Pardus PC in the same domain follows those policies too. pardus-connector creates the profiles by itself, for the machine, for everyone who logs in, or for both, and changes or removes them when the policy does.
+
+This shows what the policies say for this PC, and which profiles they give. It changes nothing:
+
+```bash
+sudo pardus-connector policy
+```
+
+This shows what would change on the PC now. Without `--dry-run`, it is done:
+
+```bash
+sudo pardus-connector policy update --dry-run
+```
+
+- **When:** the policies are read when the PC starts, and then every 90 to 120 minutes, as on Windows. While the domain doesn't answer, everything stays as it is.
+- **A new PC** has to reach the domain once without 802.1X, for example at a port that doesn't ask for it: only then can it read the policy and get its certificate.
+- **Your own profiles:** where a policy sets up a network, its profiles are used. Those that somebody made for the same network are set aside, not deleted, and are used again once the policy is gone. Nobody can change or delete a policy's profile on the PC.
+- **Cable:** a policy for cable is for every socket, also that of a dock that is plugged in later. Where nothing asks for 802.1X, the cable works without a login after about 15 seconds, unless the policy says that there must be one. A fixed IP address of the socket stays.
+- **Certificates:** if the policy wants a certificate, the PC requests it, unless a policy says that PCs don't request certificates by themselves. If Active Directory has only the PC's short name, pardus-connector corrects it for this.
+- **If the network refuses the policy's settings,** the PC goes back to what worked before. It tries them again when the policy changes, or with `sudo pardus-connector policy update`.
+- **What can't be used** changes nothing, for example a policy with a WMI filter, a hidden Wi-Fi network, or a trusted CA whose certificate can't be found. `pardus-connector check` says why.
+- The RADIUS server is always checked, also if the policy doesn't ask for it. As on Windows, only the strongest policy that is meant for the PC counts, for cable and for Wi-Fi each.
+- [Defaults](#defaults-and-locked-settings) fill in what a policy doesn't say. A policy that differs from a locked setting isn't used.
+
+A PC that has left the domain keeps the policies' profiles. An administrator can switch all of this off in `/etc/pardus-connector/pardus-connector.ini`. Then the policies' profiles are removed, and those from before are used again:
+
+```ini
+[group_policy]
+follow = no
+```
 
 ## Defaults and locked settings
 

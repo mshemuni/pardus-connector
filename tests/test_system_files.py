@@ -2,6 +2,8 @@
 
 import configparser
 import re
+import subprocess
+import sys
 import tomllib
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
@@ -10,6 +12,9 @@ import pytest
 
 from pardus_connector import login_hook, user_enrollment
 from pardus_connector import utils as root_utils
+from pardus_connector.backends import Owner, Target
+from pardus_connector.backends.networkmanager import NetworkManager
+from pardus_connector.connectors import Scope
 from pardus_connector.daemon import utils
 from pardus_connector.enrollment import utils as enrollment_utils
 from pardus_connector.frontends.utils import APP_NAME
@@ -194,6 +199,25 @@ def test_purging_knows_the_profiles_with_a_login():
     script = (SYSTEM.parent / "debian" / "pardus-connector.postrm").read_text()
     assert f'profile.get("connector", "").strip() == "{root_utils.DOMAIN_LOGIN}"' in script
     assert f'profile.get("{root_utils.LOGIN_KEY}", "").strip() == "yes"' in script
+
+
+def test_purging_finds_every_connection(tmp_path):
+    """Each one that the daemon made, also those from a Group Policy (#129), and no other."""
+    script = (SYSTEM.parent / "debian" / "pardus-connector.postrm").read_text()
+    code = re.search(r"<<'PYTHON'.*?\n(.*?)\nPYTHON\n", script, re.S).group(1)
+    code = code.split("backups = pathlib")[0].replace("/etc/pardus-connector/profiles", str(tmp_path)).replace("/etc/machine-id", str(tmp_path / "id"))
+    (tmp_path / "id").write_text("0123\n")
+    cable, wifi = Target.wired("eno1"), Target.wifi("Ağ")
+    owners = [Owner.machine(), Owner.for_user("alice"), Owner.for_user(), Owner(Scope.MACHINE, policy=True), Owner(Scope.USER, policy=True)]
+    for number, (target, owner) in enumerate((target, owner) for target in (cable, wifi) for owner in owners):
+        user, policy = f"user = {owner.user}\n" if owner.user else "", "policy = Ofis\n" if owner.policy else ""
+        text = f"[profile]\n{target.kind} = {target.name}\nscope = {owner.scope}\n{user}{policy}connector = dummy\n"
+        (tmp_path / f"{number}.ini").write_text(text, encoding="utf-8")
+    backend = NetworkManager(machine_id="0123")
+    expected = {backend.profile_uuid(target, owner) for target in (cable, wifi) for owner in owners}
+    program = code + "\n" if "subprocess.run" not in code else code.split("result = subprocess.run")[0]
+    found = subprocess.run([sys.executable, "-I", "-c", program + "\nprint(*sorted(wanted))"], capture_output=True, text=True, check=True)
+    assert set(found.stdout.split()) == expected and len(expected) == 10
 
 
 def test_the_menu_entry():

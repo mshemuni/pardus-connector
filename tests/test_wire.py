@@ -45,6 +45,7 @@ def test_connectors_keep_everything_a_form_needs(connector):
         Profile(name="b", target=Target.wifi("Ağ :\\ x"), scope=Scope.USER, connector="user-password",
                 settings={"identity": "ş", "check_server": False, "retries": 3, "wait": 2.5}),
         Profile(name="c", target=Target.wifi("Corp"), scope=Scope.USER, user="alice", connector="gone"),
+        Profile(name="d", target=Target.wired("eno1"), scope=Scope.USER, connector="none", policy="Ağ ilkesi", optional=True),
     ],
 )  # fmt: skip
 def test_profiles(profile):
@@ -65,6 +66,8 @@ def test_settings_that_arent_given_are_left_out():
         wire.ProfileInfo("office", True, False, Target.wired("eno1"), Scope.USER, "alice", "certificate",
                          Status(State.FAILED, "the login was refused", refused=True)),
         wire.ProfileInfo("wifi", False, True, Target.wifi("Corp"), Scope.MACHINE, None, "none", None),
+        wire.ProfileInfo("policy", False, False, Target.wifi("Corp"), Scope.MACHINE, None, "none", None, policy="Ağ ilkesi"),
+        wire.ProfileInfo("aside", False, False, Target.wifi("Corp"), Scope.MACHINE, None, "none", None, set_aside="Ağ ilkesi"),
     ],
 )  # fmt: skip
 def test_the_list(info):
@@ -104,6 +107,7 @@ GOOD = {"name": "office", "wired": "eno1", "scope": "machine", "connector": "non
         ({"wired": "eno1\nx"}, ["wired"]),
         ({"scope": "everyone"}, ["scope"]),
         ({"scope": "", "connector": "", "wired": ""}, ["target", "scope", "connector"]),
+        ({"scope": "user", "user": "alice", "policy": "Office"}, ["user"]),
     ],
 )
 def test_what_a_user_can_get_wrong_is_a_problem_with_the_profile(change, fields):

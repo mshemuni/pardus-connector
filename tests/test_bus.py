@@ -29,6 +29,7 @@ from pardus_connector.enrollment.utils import Outcome, Trouble
 from pardus_connector.errors import (
     AccessDenied,
     AuthenticationFailed,
+    FromGroupPolicy,
     InternalError,
     InvalidProfile,
     NoCertificateRequest,
@@ -616,7 +617,7 @@ DEVICE = f"/{NM.replace('.', '/')}/Devices/2"
 
 def test_logins_are_followed_across_a_restart_of_networkmanager(connect):
     logins, listener, nm = Logins(), connect(), connect()
-    LoginWatcher(logins, supplicant_log=lambda since, until: "eno1: CTRL-EVENT-EAP-STARTED x\neno1: CTRL-EVENT-EAP-FAILURE x").start(listener)
+    LoginWatcher(logins, supplicant_log=lambda since, until: "eno1: CTRL-EVENT-EAP-STARTED x\neno1: CTRL-EVENT-EAP-FAILURE x", logged_in=lambda _: True).start(listener)
 
     def active(number):
         return f"/{NM.replace('.', '/')}/ActiveConnection/{number}"
@@ -942,8 +943,41 @@ def test_what_group_policy_says_arrives_as_it_is(client, daemon, allowed, monkey
 def test_a_strange_controller_is_never_asked_for_policies(daemon, allowed, connect, monkeypatch, controller):
     allowed.add(Right.ALL)
     monkeypatch.setattr(daemon.service, "_look_up_policies", lambda *_: pytest.fail("asked"))
-    name, _ = raw(connect(), "GetPolicies", GLib.Variant("(s)", (controller,)))
-    assert name == daemon_utils.INVALID_ARGS
+    for method, arguments in (("GetPolicies", GLib.Variant("(s)", (controller,))), ("UpdatePolicies", GLib.Variant("(sb)", (controller, True)))):
+        name, _ = raw(connect(), method, arguments)
+        assert name == daemon_utils.INVALID_ARGS
+
+
+def test_following_group_policy(client, daemon, allowed, monkeypatch):
+    """What it did is for everyone, and asking for it is for administrators (#129)."""
+    from pardus_connector.connectors import Problem
+    from pardus_connector.daemon.wire import PolicyChange, PolicyState
+
+    changes = (PolicyChange(daemon_utils.Action.UNUSABLE, "", Target.wifi("Öğrenci"), Scope.USER, "Ağlar", (Problem("a", "b {c}", {"c": 1}),)),)
+    asked, found = [], PolicyState(True, "2026-12-28T10:00:00+00:00", None, changes, (Problem("site", "x"),))
+    monkeypatch.setattr(daemon.service, "_follow", lambda controller, asked=False, only_look=False: calls.append((controller, asked, only_look)) or found)
+    calls = asked
+    assert client.policy_state() == PolicyState(True)
+    with pytest.raises(AccessDenied):
+        client.update_policies()
+    assert calls == []
+    allowed.add(Right.ALL)
+    assert client.update_policies("dc1.example.org", only_look=True) == client.update_policies() == found
+    assert calls == [("dc1.example.org", True, True), ("", True, False)]
+
+
+def test_a_profile_from_a_policy_travels_with_its_mark(client, daemon, allowed):
+    allowed.add(Right.ALL)
+    client.save(make(scope=Scope.MACHINE, user=None))
+    path = Path(utils.PROFILE_DIR, "office.ini")
+    path.write_text(path.read_text().replace("[profile]\n", "[profile]\npolicy = Ağlar\noptional = yes\n"))
+    (info,) = client.profiles()
+    assert (info.policy, info.set_aside) == ("Ağlar", "")
+    profile = client.read("office")
+    assert (profile.policy, profile.optional) == ("Ağlar", True)
+    for call in (lambda: client.save(profile), lambda: client.delete("office")):
+        with pytest.raises(FromGroupPolicy, match="Ağlar"):
+            call()
 
 
 def test_the_policies_get_an_administrators_defaults(daemon, allowed, client, monkeypatch, tmp_path):

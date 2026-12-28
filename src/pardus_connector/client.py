@@ -21,7 +21,8 @@ from pardus_connector.backends.utils import State, TargetKind
 from pardus_connector.connectors import Connector, Problem
 from pardus_connector.connectors.utils import FieldKind
 from pardus_connector.daemon import utils, wire
-from pardus_connector.daemon.wire import CertificateInfo, CertificateTask, ConnectorInfo, ProfileInfo
+from pardus_connector.daemon.utils import Action
+from pardus_connector.daemon.wire import CertificateInfo, CertificateTask, ConnectorInfo, PolicyChange, PolicyState, ProfileInfo
 from pardus_connector.enrollment.authorities import Directory
 from pardus_connector.enrollment.dns_name import DnsName
 from pardus_connector.enrollment.utils import Outcome, Trouble
@@ -156,6 +157,19 @@ class Client:
         """
         (report,) = self._call("GetPolicies", "(s)", controller)
         return wire.unpack_policies(report)
+
+    def policy_state(self) -> PolicyState:
+        """What following Group Policy did last (#129). For everyone."""
+        (state,) = self._call("GetPolicyState")
+        return wire.unpack_policy_state(state)
+
+    def update_policies(self, controller: str = "", only_look: bool = False) -> PolicyState:
+        """Read the policies and make the profiles what they say, now. Settings that a network refused are tried again.
+
+        With ``only_look``, nothing changes: the answer is what would. For administrators.
+        """
+        (state,) = self._call("UpdatePolicies", "(sb)", controller, only_look)
+        return wire.unpack_policy_state(state)
 
     def dns_name(self) -> DnsName:
         """The machine's DNS name in Active Directory, and the one it must be."""

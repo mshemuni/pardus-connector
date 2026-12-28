@@ -40,6 +40,10 @@ A Wi-Fi profile has ``wifi = <SSID>`` instead of ``wired``. A user profile has
   ``Login``, which has their password or their certificate, makes the backend's
   profile, and ``forget_login`` deletes it when they log out. It is never backed up.
   Its file is marked, for the PAM hook, and for when the connector's package is gone.
+- **Group Policy (#129):** a profile that the daemon made from a policy names it, as
+  ``policy = <its name>``. ``optional = yes`` says that its cable also works where
+  nothing asks for 802.1X (Q108). It comes before the profiles that somebody made for the
+  same network: those are set aside, with everything they have, until it is gone (Q109).
 """
 
 import configparser
@@ -68,6 +72,9 @@ from pardus_connector.utils import Checker, Fixer
 
 log = logging.getLogger(__name__)
 
+_POLICY_WITH_USER = N_("a profile from a Group Policy is for the machine or for any user")
+_ONLY_FOR_A_POLICY = N_("only for a profile from a Group Policy")
+
 # Builds a profile's EAP settings from its connector and settings, in place of the connector's own build().
 Build = Callable[[Connector, Mapping[str, object]], EapSettings | None]
 
@@ -78,6 +85,7 @@ class Profile:
 
     ``user`` is for user profiles only: a local account, or ``None`` for any
     user. ``settings`` may hold secrets, so it is left out of ``repr``.
+    ``policy`` is the name of the Group Policy that it is from, if it is.
     """
 
     name: str
@@ -86,6 +94,8 @@ class Profile:
     connector: str
     settings: Mapping[str, object] = field(default_factory=dict, repr=False, hash=False)
     user: str | None = None
+    policy: str | None = None
+    optional: bool = False  # whether a policy's cable also works without 802.1X
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "scope", Scope(self.scope))
@@ -94,7 +104,7 @@ class Profile:
     @property
     def owner(self) -> Owner:
         """Who the profile is for. Raises ``ValueError`` if ``scope`` and ``user`` don't go together."""
-        return Owner(self.scope, self.user)
+        return Owner(self.scope, self.user, self.policy is not None)
 
 
 class Profiles:
@@ -188,8 +198,8 @@ class Profiles:
             problems = one_per_field([*problems, *found])
         return problems
 
-    def save(self, profile: Profile) -> bool:
-        """Check ``profile``, store it and apply it. Return whether anything changed.
+    def save(self, profile: Profile, connect: bool = True, build: Build | None = None) -> bool:
+        """Check ``profile``, store it and apply it, as ``apply`` does. Return whether anything changed.
 
         Its secrets go only to the backend (Q44) and its files are copied
         (Q42). If the backend fails on a profile it already had, it puts the
@@ -201,7 +211,7 @@ class Profiles:
         kept if it doesn't.
         Raises ``InvalidProfile``, or the connector's or the backend's errors.
         """
-        return self._apply(profile, write=True)
+        return self._apply(profile, write=True, connect=connect, build=build)
 
     def apply(
         self, profile: Profile | str, build: Build | None = None, connect: bool = True, login: Login | None = None
@@ -251,6 +261,38 @@ class Profiles:
     def networks(self) -> list[Network]:
         """The networks to choose from for a profile (#117)."""
         return self._backend.networks()
+
+    def cables(self) -> dict[Target, bool]:
+        """The PC's cable interfaces, and for each whether a Group Policy for cable is about it (#129)."""
+        return self._backend.cables()
+
+    def stored(self) -> list[Profile]:
+        """Every stored profile whose network and owner can be told, also with a mistake in its file."""
+        found = []
+        for name in self.names():
+            try:
+                profile, _ = self._parse(name)
+            except ProfileNotFound:
+                continue  # deleted meanwhile
+            if profile is not None:
+                found.append(profile)
+        return found
+
+    def covering(self, target: Target, stored: Iterable[Profile] | None = None) -> str | None:
+        """The Group Policy that sets up a network, by its name, or ``None``. Other profiles for it are set aside then (Q109).
+
+        One whose machine profile has no connection yet, such as while the
+        certificate is missing, doesn't count: it would take the PC off the network.
+        """
+        found = [p for p in (self.stored() if stored is None else stored) if p.policy is not None and p.target == target]
+        machine = next((p for p in found if p.scope is Scope.MACHINE), None)
+        if machine is not None and self._backend.status(target, machine.owner).state is State.NOT_CONFIGURED:
+            return None
+        return found[0].policy if found else None
+
+    def set_aside_by(self, profile: Profile, stored: Iterable[Profile] | None = None) -> str | None:
+        """The Group Policy that is used instead of a profile that somebody made, or ``None``."""
+        return self.covering(profile.target, stored) if profile.policy is None else None
 
     def checks_private_files(self) -> bool | None:
         """Whether the backend refuses a private key only root can read in a connection for one person (#83).
@@ -362,11 +404,15 @@ class Profiles:
                 eap = connector.build(settings, profile.scope)
             else:
                 eap = build(connector, settings)
+            if eap is not None and profile.optional:
+                eap = dataclasses.replace(eap, optional=True)
             if eap is None:
                 changed |= self._backend.remove(target, owner, back_up=not was_from_login)
                 self._share(profile, connector, settings)  # nobody is logged in with it any more
             else:
-                changed |= self._backend.apply(target, owner, eap, connect=connect and self.connects(target, owner))
+                aside = self.set_aside_by(profile) is not None
+                connect = connect and not aside and self.connects(target, owner)
+                changed |= self._backend.apply(target, owner, eap, connect=connect, aside=aside)
         except PardusConnectorError:
             if moved_from is not None and not existed:
                 self._undo_move(target, owner)
@@ -443,11 +489,15 @@ class Profiles:
             problems.append(Problem("user", N_("only a user profile has a user")))
         elif profile.user is not None and not Checker.is_user_name(profile.user):
             problems.append(Problem("user", N_("not a valid user name")))
+        elif profile.user is not None and profile.policy is not None:
+            problems.append(Problem("user", _POLICY_WITH_USER))
         else:
             owner = profile.owner
             problem = self._conflict(profile, owner)
             if problem:
                 problems.append(problem)
+        if profile.optional and profile.policy is None:
+            problems.append(Problem(utils.OPTIONAL_KEY, _ONLY_FOR_A_POLICY))
 
         settings = dict(profile.settings)
         if cls is None:
@@ -699,6 +749,15 @@ class Profiles:
         elif user is not None and not Checker.is_user_name(user):
             problems.append(Problem("user", N_("not a valid user name")))
 
+        policy = header.get(utils.POLICY_KEY, "").strip() or None
+        optional = header.get(utils.OPTIONAL_KEY, "").strip()
+        if policy is not None and user is not None:
+            problems.append(Problem("user", _POLICY_WITH_USER))
+        if optional not in ("", "yes", "no"):
+            problems.append(Problem(utils.OPTIONAL_KEY, N_("must be yes or no")))
+        elif optional == "yes" and policy is None:
+            problems.append(Problem(utils.OPTIONAL_KEY, _ONLY_FOR_A_POLICY))
+
         connector_name = header.get("connector", "").strip()
         if not connector_name:
             problems.append(Problem("connector", N_("required")))
@@ -717,7 +776,11 @@ class Profiles:
         known = target is not None and scope is not None and not any(p.field == "user" for p in problems)
         if not known or not connector_name:
             return None, problems
-        return Profile(name=name, target=target, scope=scope, user=user, connector=connector_name, settings=settings), problems  # type: ignore[arg-type]
+        profile = Profile(
+            name=name, target=target, scope=scope, user=user, connector=connector_name, settings=settings,  # type: ignore[arg-type]
+            policy=policy, optional=optional == "yes" and policy is not None,
+        )  # fmt: skip
+        return profile, problems
 
     @staticmethod
     def _render(profile: Profile, connector: Connector) -> str:
@@ -729,6 +792,10 @@ class Profiles:
         header["connector"] = profile.connector
         if connector.from_login:
             header[utils.LOGIN_KEY] = "yes"
+        if profile.policy is not None:
+            header[utils.POLICY_KEY] = profile.policy
+        if profile.optional:
+            header[utils.OPTIONAL_KEY] = "yes"
         parser[utils.PROFILE_SECTION] = header
         secret = {f.name for f in connector.fields if f.secret}
         parser[utils.SETTINGS_SECTION] = {

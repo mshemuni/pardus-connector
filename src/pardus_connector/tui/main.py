@@ -83,13 +83,11 @@ class Main(Screen[None]):
             keys = []
             if desk.is_free:
                 keys.append(("n", _(N_("New profile")), "desk('create')"))
-            if desk.is_free and desk.info is not None:
-                keys += [
-                    ("c", _(N_("Connect now")), "desk('connect')"),
-                    ("a", _(N_("Apply again")), "desk('apply')"),
-                    ("e", _(N_("Change")), "desk('change')"),
-                    ("d", _(N_("Delete")), "desk('delete')"),
-                ]
+            for key, text, what in (
+                ("c", N_("Connect now"), "connect"), ("a", N_("Apply again"), "apply"), ("e", N_("Change"), "change"), ("d", N_("Delete"), "delete"),
+            ):  # fmt: skip
+                if desk.can(what):
+                    keys.append((key, _(text), f"desk({what!r})"))
             keys.append(("q", _(N_("Quit")), "desk('quit')"))
         self.bar.show(keys)
 
@@ -113,7 +111,7 @@ class Main(Screen[None]):
             self.details.send.press()
         elif what == "create":
             desk.create()
-        elif desk.is_free and desk.info is not None:
+        elif desk.can(what):
             {"connect": desk.connect, "apply": desk.apply, "change": desk.change, "delete": desk.delete}[what]()
 
     def action_to_the_list(self) -> None:

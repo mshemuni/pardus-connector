@@ -504,7 +504,8 @@ SCEP and EST are standard ways to request a certificate, mostly from CAs other t
     - **Tried in the lab (2026-12-25)**, on an SSSD join, with policies made by hand after Microsoft's specification: in 0.75 seconds the right policy for cable and Wi-Fi, with CA, template and profiles. When the winning policy was taken away again and again, the right one followed each time, down to one for the site.
     - **Tried with Windows (2026-12-28):** a Windows Server 2022 test domain with its own AD CS, and policies filled in in the Group Policy editor. On an SSSD join and a winbind join, the cable and Wi-Fi settings are the same as in Windows. In ten cases (groups, order, enforced and blocked links) the same policy counts as in Windows' own Group Policy Modeling. The winbind PC needed a keytab first (#145).
     - **Found there:** with the templates of a standard AD CS, four seem to fit a PC and two a user, because pardus-connector doesn't read who may use them. So no profile from an EAP-TLS policy would be complete. Solved with #146.
-    - **Not tried:** `gpresult` on a Windows PC, a WMI filter made by Windows, a login with these settings, and a forest with a child domain.
+    - **Compared with `gpresult` (2026-12-28):** what Windows really applied after a `gpupdate`, not what its modeling expects. The Windows side was the test domain's own server, a domain controller, because there is no other Windows PC there. The Pardus PC (SSSD join) was in the same OU for the trial, with the same policies linked. In twelve cases the same policies count, and the same one wins for the cable: the ten from before, a link that is switched off, and a policy whose part for computers is switched off.
+    - **Not tried:** a WMI filter made by Windows, a login with these settings, and a forest with a child domain.
 
 ### 1.7 Network types
 **Decided:** both **wired** and **wireless**.
@@ -1055,7 +1056,7 @@ If the tests fail, stop and report instead of merging.
   - [x] #128 Defaults for the forms, and settings that an administrator locks (2.6) (2026-12-25)
   - [x] #124 Find the CA, the template and the domain controller in Active Directory (the forms of #118 and #119 use it, and #128's defaults come before it) (2026-12-25)
   - [x] #130 Delete users' certificates once they have expired (Q103). Moved before the GUI, as it finishes what is there (2026-12-25)
-  - [ ] #125 Read 802.1X and certificate settings from Group Policy. Written and tried in the lab (2026-12-25), and with policies made by Windows (2026-12-28). Left: `gpresult` on a Windows PC
+  - [x] #125 Read 802.1X and certificate settings from Group Policy. Written and tried in the lab (2026-12-25), and with policies made by Windows, also against `gpresult` (2026-12-28)
   - [x] #145 Log in to the domain on a winbind PC without `/etc/krb5.keytab` (found with #125; #129 needs it)
   - [x] #146 Find only the certificate templates that this PC may use (found with #125; #129 needs it) (2026-12-28)
   - [ ] #129 Create and update the profiles from Group Policy, as Windows does (needs #125, #145 and #146; Q102, Q105, Q106, Q108 to Q111). Named by the user as next, before the GUI (2026-12-25). Written, and tried in the lab and with the Windows domain (2026-12-28). Left: a real Wi-Fi network, a person's login, and the other points under "Not tried" in 2.6
@@ -1080,7 +1081,7 @@ If the tests fail, stop and report instead of merging.
 - [x] Connector `DirectoryService` (#108)
 - [x] Connector `SingleSignOn`: it became two, `enrolled-certificate` (#63) and `domain-login` (#113)
 - [x] Certificate enrollment sources: AD CS (#62), renewal (#63), EST (#120) and SCEP (#121)
-- [ ] Settings from the domain instead of typing them: from Group Policy (#125). From AD (#124) is done
+- [x] Settings from the domain instead of typing them: from Group Policy (#125), and from AD (#124)
 - [ ] Create and update the profiles from Group Policy, as Windows does (#129, Q102, Q108 to Q111). Written; what is left to try is in 2.6
 - [x] Defaults for the forms, and locked settings (#128, 2.6). Before the GUI and the TUI
 - [x] Delete users' expired certificates (#130, Q103)
@@ -1119,6 +1120,7 @@ There are none now. The next number is Q112.
 
 Newest first. Entries from before the rename (#100) say `pact`, as pardus-connector was called then.
 
+- **2026-12-28**: Compared #125 with `gpresult` in the Windows test domain: the same policies count in all twelve cases. The Windows side was the domain controller, not an ordinary PC (1.6). No code changed. The last other point, a PC joined with winbind, works since #145, so the user decided to close #125.
 - **2026-12-28**: Solved #150: a refusal that wpa_supplicant calls a success no longer counts as a login that worked. Found while trying the correction for #129. The choices Claude made and what was tried are in 1.6. All 2929 tests pass on Python 3.12 and 3.13.
 - **2026-12-28**: Tried two more points of #129: a PC joined with winbind works. A policy that enforces 802.1X showed faults on a cable where nobody asks for it: NetworkManager went over to a connection without 802.1X, and the policy's settings were taken for wrong ones. The user decided to correct both, also for profiles made by hand. What was seen, the choices Claude made and what was tried afterwards are in 2.6. The first idea, NetworkManager's setting for retries, didn't help. All 2901 tests pass on Python 3.12 and 3.13.
 - **2026-12-28**: Wrote #129: pardus-connector follows the policies for cable and Wi-Fi by itself, with `policy update` and `[group_policy] follow` in the settings file. Before, both trials with a switch were done in the lab (1.6). The choices Claude made are marked Proposed in 2.6, with what was tried in the lab and with the Windows test domain, and what wasn't. All 2865 tests pass on Python 3.12 and 3.13. The issue stays open for what wasn't tried.

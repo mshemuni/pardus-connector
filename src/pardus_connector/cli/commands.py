@@ -541,6 +541,21 @@ def build(app: App) -> click.Group:
             app.echo(warning, err=True)
         return utils.FAILURE if found else utils.SUCCESS
 
+    # --- the window and the terminal view (#158) --------------------------------------------------------
+    # GTK and Textual take long to load, and only these need them.
+
+    @command("gui", N_("Open the window for the profiles."))
+    def gui() -> None:
+        from pardus_connector.gui.__main__ import main as show
+
+        show(app.language, app.settings_problems)
+
+    @command("tui", N_("Show the profiles in a full-screen view in the terminal."))
+    def tui() -> None:
+        from pardus_connector.tui.__main__ import main as show
+
+        show(app.language, app.settings_problems)
+
     return main
 
 

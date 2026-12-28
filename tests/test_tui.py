@@ -1103,10 +1103,10 @@ def environment(**more):
 
 def test_without_a_terminal():
     result = subprocess.run(
-        [sys.executable, "-m", "pardus_connector.tui"], env=environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30
+        [sys.executable, "-m", "pardus_connector.cli", "tui"], env=environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30
     )
     assert result.returncode == 1
-    assert result.stderr.splitlines()[-1] == "There is no terminal here to show the view in. For scripts, use `pardus-connector`."
+    assert result.stderr.splitlines()[-1] == "There is no terminal here to show the view in. For scripts, use the other commands of `pardus-connector`."
 
 
 class Terminal:
@@ -1141,7 +1141,7 @@ class Terminal:
 def test_the_whole_program_in_a_terminal():
     """There is no system bus here, which it says, and it leaves the terminal as it was."""
     pytest.importorskip("gi")
-    terminal = Terminal(sys.executable, "-m", "pardus_connector.tui")
+    terminal = Terminal(sys.executable, "-m", "pardus_connector.cli", "tui")
     terminal.read_until(b"Try again")
     os.write(terminal.fd, b"q")
     terminal.read_until(rb"\x1b\[\?1049l")  # back from the full screen
@@ -1160,7 +1160,7 @@ def test_other_terminals(term, button, ends):
     These have only one screen. It is emptied at the end, or the shell's next line would be in the middle of the view.
     """
     pytest.importorskip("gi")
-    terminal = Terminal(sys.executable, "-m", "pardus_connector.tui", TERM=term, COLORTERM="")
+    terminal = Terminal(sys.executable, "-m", "pardus_connector.cli", "tui", TERM=term, COLORTERM="")
     terminal.read_until(button)
     os.write(terminal.fd, b"q")
     assert terminal.end() == 0

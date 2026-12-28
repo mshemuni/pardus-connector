@@ -27,11 +27,13 @@ Vcs-Browser: https://github.com/mshemuni/pardus-connector
 Vcs-Git: https://github.com/mshemuni/pardus-connector.git
 Rules-Requires-Root: no
 
-Package: pardus-connector
+Package: pardus-connector-all
 Architecture: all
 Depends:
  acl,
  gir1.2-glib-2.0,
+ gir1.2-gtk-4.0 (>= 4.12),
+ gir1.2-polkit-1.0,
  libpam-modules,
  libpam-runtime,
  network-manager,
@@ -39,6 +41,7 @@ Depends:
  python3-click,
  python3-cryptography,
  python3-gi,
+ python3-textual (>= 2.1),
  wpasupplicant,
  ${misc:Depends},
  ${python3:Depends},
@@ -51,18 +54,21 @@ Recommends:
 Suggests:
  adcli,
  libstrongswan-extra-plugins,
- pardus-connector-gui,
- pardus-connector-tui,
+ polkit-1-auth-agent,
  samba-common-bin,
  sssd-tools,
  strongswan-pki,
+Provides:
+ pardus-connector (= ${binary:Version}),
 Conflicts:
  pardus-8021x,
+ pardus-connector,
 Breaks:
  pact (<< 0.2.0~),
 Replaces:
  pact (<< 0.2.0~),
-Description: 802.1X network authentication for Pardus
+ pardus-connector,
+Description: 802.1X network authentication for Pardus - all in one package
  pardus-connector manages 802.1X authentication on cable and Wi-Fi, for the
  machine and for its users, through NetworkManager. A daemon on the system bus
  keeps the profiles and connects them; polkit decides who may change which
@@ -77,54 +83,8 @@ Description: 802.1X network authentication for Pardus
  password they give at the login screen, or with a certificate that
  pardus-connector requests for them.
  .
- This package has the daemon, the command pardus-connector and the connectors
- that come with it. Until version 0.2.0 it was called pact. The package
- pardus-connector-gui adds a window, and pardus-connector-tui the same for a
- terminal.
-
-Package: pardus-connector-gui
-Architecture: all
-Depends:
- gir1.2-gtk-4.0 (>= 4.12),
- pardus-connector (= ${binary:Version}),
- python3-gi,
- ${misc:Depends},
- ${python3:Depends},
-Recommends:
- polkit-1-auth-agent,
-Description: 802.1X network authentication for Pardus - window
- pardus-connector manages 802.1X authentication on cable and Wi-Fi, for the
- machine and for its users, through NetworkManager.
- .
- This package has the program Pardus Connector, a window that shows the
- profiles and how they do, and where people create, change and delete them.
- For their own ones, they need no administrator's password. After a network
- refused somebody's password, it asks for the new one.
-
-Package: pardus-connector-tui
-Architecture: all
-Depends:
- gir1.2-polkit-1.0,
- pardus-connector (= ${binary:Version}),
- python3-gi,
- python3-textual (>= 2.1),
- ${misc:Depends},
- ${python3:Depends},
-Description: 802.1X network authentication for Pardus - terminal view
- pardus-connector manages 802.1X authentication on cable and Wi-Fi, for the
- machine and for its users, through NetworkManager.
- .
- This package has the command pardus-connector-tui, a view that fills the
- terminal, for PCs without a desktop and for work over SSH. It shows the
- profiles and how they do, and people create, change and delete them there.
- It asks for passwords itself, where polkit wants one.
-
-Package: pact
-Architecture: all
-Section: oldlibs
-Depends:
- pardus-connector,
- ${misc:Depends},
-Description: transitional package for pardus-connector
- pact is called pardus-connector now. This empty package brings
- pardus-connector to the PCs that have pact, and can be removed afterwards.
+ This package has the daemon, the connectors that come with it, and the command
+ pardus-connector. "pardus-connector gui" opens a window for the profiles, and
+ "pardus-connector tui" shows them in a terminal, for PCs without a desktop and
+ for work over SSH. It replaces the package pardus-connector 0.2.0 and pact.
+ Packages with only a part of it are planned.

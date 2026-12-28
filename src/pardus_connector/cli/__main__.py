@@ -40,7 +40,7 @@ def run(arguments: Sequence[str], client: Client, terminal: bool, agent: Agent |
     gettext.bindtextdomain(root_utils.TEXT_DOMAIN, str(root_utils.LOCALE_DIR))
     gettext.textdomain(root_utils.TEXT_DOMAIN)
 
-    app = App(client, language, terminal, agent)
+    app = App(client, language, terminal, agent, problems)
     try:
         if utils.COMPLETE_VARIABLE not in os.environ:  # pressing Tab prints no warnings
             for problem in problems:

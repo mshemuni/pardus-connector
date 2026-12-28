@@ -130,7 +130,7 @@ def test_the_one_time_service_may_write_what_the_daemon_may_not():
         root_utils.BACKUP_DIR, root_utils.RUNTIME_DIR,
     ):  # fmt: skip
         assert any(path.is_relative_to(directory) for directory in writable), path
-    install = (SYSTEM.parent / "debian" / "pardus-connector.install").read_text()
+    install = (SYSTEM.parent / "debian" / "pardus-connector-all.install").read_text()
     assert f"system/{root_utils.SAMBA_PASSWORD_UNIT} usr/lib/systemd/system/" in install
 
 
@@ -148,7 +148,7 @@ def test_a_users_own_systemd_starts_the_program_that_asks_the_ca():
     # At the logout, it still tells the daemon the CA's answer, which nobody else knows, but not for too long.
     assert service["KillMode"] == "mixed"
     assert sum(enrollment_utils.TELL_AGAIN) < int(service["TimeoutStopSec"]) <= 30
-    install = (SYSTEM.parent / "debian" / "pardus-connector.install").read_text()
+    install = (SYSTEM.parent / "debian" / "pardus-connector-all.install").read_text()
     for name in ("pardus-connector-user.path", "pardus-connector-user.service"):
         assert f"system/{name} usr/lib/systemd/user/" in install
 
@@ -192,9 +192,9 @@ def test_the_pam_hook_is_between_winbind_and_sssd():
 def test_the_daemon_finds_connectors_from_other_packages():
     """#122: their packages activate the trigger, as docs/connectors.md says, and it restarts the daemon."""
     debian = SYSTEM.parent / "debian"
-    triggers = [line.split() for line in (debian / "pardus-connector.triggers").read_text().splitlines() if not line.startswith("#")]
+    triggers = [line.split() for line in (debian / "pardus-connector-all.triggers").read_text().splitlines() if not line.startswith("#")]
     assert triggers == [["interest-noawait", "pardus-connector-connectors"]]
-    script = (debian / "pardus-connector.postinst").read_text()
+    script = (debian / "pardus-connector-all.postinst").read_text()
     condition, command = re.search(r'if \[ "\$1" = "triggered" \](.*); then\n\t(.*)\n', script).groups()
     assert "is-active pardus-connector.service" in condition  # an administrator may have stopped it
     assert command.startswith("deb-systemd-invoke restart pardus-connector.service")
@@ -202,14 +202,14 @@ def test_the_daemon_finds_connectors_from_other_packages():
 
 def test_purging_knows_the_profiles_with_a_login():
     """pardus-connector's code is gone by then, so the script has the names itself (#113, #122)."""
-    script = (SYSTEM.parent / "debian" / "pardus-connector.postrm").read_text()
+    script = (SYSTEM.parent / "debian" / "pardus-connector-all.postrm").read_text()
     assert f'profile.get("connector", "").strip() == "{root_utils.DOMAIN_LOGIN}"' in script
     assert f'profile.get("{root_utils.LOGIN_KEY}", "").strip() == "yes"' in script
 
 
 def test_purging_finds_every_connection(tmp_path):
     """Each one that the daemon made, also those from a Group Policy (#129), and no other."""
-    script = (SYSTEM.parent / "debian" / "pardus-connector.postrm").read_text()
+    script = (SYSTEM.parent / "debian" / "pardus-connector-all.postrm").read_text()
     code = re.search(r"<<'PYTHON'.*?\n(.*?)\nPYTHON\n", script, re.S).group(1)
     code = code.split("backups = pathlib")[0].replace("/etc/pardus-connector/profiles", str(tmp_path)).replace("/etc/machine-id", str(tmp_path / "id"))
     (tmp_path / "id").write_text("0123\n")
@@ -239,19 +239,20 @@ def test_the_menu_entry():
     for name in ("GenericName", "Comment", "Keywords"):
         assert values[f"{name}[tr]"] != values[name]
     scripts = tomllib.loads((SYSTEM.parent / "pyproject.toml").read_text())["project"]["scripts"]
-    assert scripts[values["Exec"]] == "pardus_connector.gui.__main__:main"
-    install = (SYSTEM.parent / "debian" / "pardus-connector-gui.install").read_text()
+    program, command = values["Exec"].split()  # one command for everything (#158)
+    assert scripts == {program: "pardus_connector.cli.__main__:main"} and command == "gui"
+    install = (SYSTEM.parent / "debian" / "pardus-connector-all.install").read_text()
     assert f"system/{gui_utils.APP_ID}.desktop usr/share/applications/" in install
     assert f"system/{gui_utils.APP_ID}.svg usr/share/icons/hicolor/scalable/apps/" in install
 
 
 def test_nothing_else_needs_gtk():
-    """A PC with only the daemon and the command has no GTK, so nothing outside ``gui`` may load it."""
+    """Only the window loads GTK, which takes long (#158). The command loads the window only when it is asked for it."""
     package = SYSTEM.parent / "src" / "pardus_connector"
     for path in package.rglob("*.py"):
         if path.parent.name != "gui":
             text = path.read_text(encoding="utf-8")
-            assert "Gtk" not in text and "pardus_connector.gui" not in text, path
+            assert "Gtk" not in text and not re.search(r"^(import|from) pardus_connector\.gui\b", text, re.M), path
 
 
 def test_nothing_else_needs_textual():
@@ -261,4 +262,4 @@ def test_nothing_else_needs_textual():
         if path.parent.name != "tui":
             text = path.read_text(encoding="utf-8")
             assert not re.search(r"^\s*(import|from) (textual|rich)\b", text, re.M) and "PolkitAgent" not in text, path
-            assert "pardus_connector.tui" not in text, path
+            assert not re.search(r"^(import|from) pardus_connector\.tui\b", text, re.M), path

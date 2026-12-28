@@ -1,40 +1,33 @@
 #!/usr/bin/make -f
 
 export PYBUILD_NAME = pardus-connector
-export PYBUILD_DESTDIR = debian/pardus-connector
+# The only package. It has the service, the command, the window and the terminal view (#158).
+ROOT = debian/pardus-connector-all
+export PYBUILD_DESTDIR = $(ROOT)
 # The tests read po/ and src/ next to them, and import pardus-connector from the build directory.
 export PYBUILD_TEST_ARGS = {dir}/tests
 
 # Where pybuild installs everything; dh_python3 moves it to python3/dist-packages later.
-SITE = $$(echo debian/pardus-connector/usr/lib/python3*/dist-packages)
-# The same, inside a package.
-PACKAGES = $$(cd debian/pardus-connector && echo usr/lib/python3*/dist-packages)
+SITE = $$(echo $(ROOT)/usr/lib/python3*/dist-packages)
 
 %:
 	dh $@ --with python3 --buildsystem=pybuild
 
 override_dh_auto_install:
 	dh_auto_install
-	install -d debian/pardus-connector/usr/share/locale/tr/LC_MESSAGES
-	install -D -m 644 system/pardus-connector.pam-config debian/pardus-connector/usr/share/pam-configs/pardus-connector
-	msgfmt --check --output-file=debian/pardus-connector/usr/share/locale/tr/LC_MESSAGES/pardus-connector.mo po/tr.po
-	install -d debian/pardus-connector/usr/share/bash-completion/completions \
-		debian/pardus-connector/usr/share/zsh/vendor-completions \
-		debian/pardus-connector/usr/share/fish/vendor_completions.d
-	_PARDUS_CONNECTOR_COMPLETE=bash_source PYTHONPATH=$(SITE) python3 -m pardus_connector.cli > debian/pardus-connector/usr/share/bash-completion/completions/pardus-connector
-	_PARDUS_CONNECTOR_COMPLETE=zsh_source PYTHONPATH=$(SITE) python3 -m pardus_connector.cli > debian/pardus-connector/usr/share/zsh/vendor-completions/_pardus-connector
-	_PARDUS_CONNECTOR_COMPLETE=fish_source PYTHONPATH=$(SITE) python3 -m pardus_connector.cli > debian/pardus-connector/usr/share/fish/vendor_completions.d/pardus-connector.fish
-	find debian/pardus-connector -name __pycache__ -prune -exec rm -rf {} +
-	# The window and the terminal view get packages of their own, so that a PC with only the daemon and the command
-	# needs neither GTK nor Textual.
-	for part in gui tui; do \
-		install -d debian/pardus-connector-$$part/usr/bin debian/pardus-connector-$$part/$(PACKAGES)/pardus_connector && \
-		mv debian/pardus-connector/$(PACKAGES)/pardus_connector/$$part debian/pardus-connector-$$part/$(PACKAGES)/pardus_connector/ && \
-		mv debian/pardus-connector/usr/bin/pardus-connector-$$part debian/pardus-connector-$$part/usr/bin/ || exit 1; \
-	done
+	install -d $(ROOT)/usr/share/locale/tr/LC_MESSAGES
+	install -D -m 644 system/pardus-connector.pam-config $(ROOT)/usr/share/pam-configs/pardus-connector
+	msgfmt --check --output-file=$(ROOT)/usr/share/locale/tr/LC_MESSAGES/pardus-connector.mo po/tr.po
+	install -d $(ROOT)/usr/share/bash-completion/completions \
+		$(ROOT)/usr/share/zsh/vendor-completions \
+		$(ROOT)/usr/share/fish/vendor_completions.d
+	_PARDUS_CONNECTOR_COMPLETE=bash_source PYTHONPATH=$(SITE) python3 -m pardus_connector.cli > $(ROOT)/usr/share/bash-completion/completions/pardus-connector
+	_PARDUS_CONNECTOR_COMPLETE=zsh_source PYTHONPATH=$(SITE) python3 -m pardus_connector.cli > $(ROOT)/usr/share/zsh/vendor-completions/_pardus-connector
+	_PARDUS_CONNECTOR_COMPLETE=fish_source PYTHONPATH=$(SITE) python3 -m pardus_connector.cli > $(ROOT)/usr/share/fish/vendor_completions.d/pardus-connector.fish
+	find debian/pardus-connector-all -name __pycache__ -prune -exec rm -rf {} +
 
 # The daemon is started at once and restarted after an upgrade; its connections stay up meanwhile.
 # The timer starts pardus-connector-renew.service, and the daemon pardus-connector-samba-password.service; neither
 # is enabled or started itself.
 override_dh_installsystemd:
-	dh_installsystemd --package=pardus-connector pardus-connector.service pardus-connector-renew.timer
+	dh_installsystemd pardus-connector.service pardus-connector-renew.timer

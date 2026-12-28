@@ -1,4 +1,4 @@
-"""Run ``pardus-connector-tui``: ``python3 -m pardus_connector.tui`` or the installed command."""
+"""Show the terminal view: ``pardus-connector tui``, or ``python3 -m pardus_connector.tui``."""
 
 import logging
 import os
@@ -6,23 +6,23 @@ import pwd
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 
 from pardus_connector import settings
 from pardus_connector.client import Client
+from pardus_connector.connectors import Problem
 from pardus_connector.frontends.texts import Texts
 from pardus_connector.i18n import N_
 from pardus_connector.tui import utils
 from pardus_connector.tui.utils import Checker
 
 
-def main() -> None:
-    """The installed command ``pardus-connector-tui``."""
-    language, problems = settings.choose_language()
+def main(language: str, problems: Sequence[Problem] = ()) -> None:
+    """Show the view until it is left. ``problems`` are those of the settings files, which it names."""
     texts = Texts(language)
     if not (sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
-        sys.exit(texts.text(N_("There is no terminal here to show the view in. For scripts, use `pardus-connector`.")))
+        sys.exit(texts.text(N_("There is no terminal here to show the view in. For scripts, use the other commands of `pardus-connector`.")))
     if not Checker.has_colours():
         os.environ["NO_COLOR"] = "1"  # which Textual obeys
     try:
@@ -66,4 +66,4 @@ def errors_kept() -> Iterator[None]:
 
 
 if __name__ == "__main__":
-    main()
+    main(*settings.choose_language())

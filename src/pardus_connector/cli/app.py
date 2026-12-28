@@ -18,13 +18,17 @@ Answer = TypeVar("Answer")
 
 
 class App:
-    """One run of ``pardus-connector``. ``terminal`` tells whether someone is there to answer questions."""
+    """One run of ``pardus-connector``. ``terminal`` tells whether someone is there to answer questions.
 
-    def __init__(self, client: Client, language: str, terminal: bool, agent: Agent | None = None) -> None:
+    ``settings_problems`` is what is wrong with the settings files.
+    """
+
+    def __init__(self, client: Client, language: str, terminal: bool, agent: Agent | None = None, settings_problems: Sequence[Problem] = ()) -> None:
         self.client = client
         self.language = language
         self.texts = Texts(language)
         self.terminal = terminal
+        self.settings_problems = settings_problems
         self._agent = agent
         self._connectors: dict[str, ConnectorInfo] | None = None
 

@@ -54,6 +54,11 @@ NO_TIME_LIMIT = 2**31 - 1
 # Seconds a login may take from the first answer to its end. One that is still going on isn't a refused one.
 LOGIN_DURATION = 3
 
+# Seconds between two requests for the machine's login after the network refused a person's (Q112). A switch ignores the
+# PC for a while then, and wpa_supplicant asks once in that time and again only after 30 seconds. Each request starts
+# the login anew, and wpa_supplicant needs one or two seconds for that, so they can't be much closer together.
+ASK_AGAIN = 5
+
 # Seconds `nmcli connection up` waits for the connection, as in the pilot's install guide.
 UP_WAIT = 100
 

@@ -258,6 +258,22 @@ def refused(daemon):
     return daemon
 
 
+@pytest.mark.parametrize(("error", "after_refusal"), [(REFUSED, True), (SILENT, False)])
+def test_the_backend_knows_that_the_network_refused_somebody(daemon, error, after_refusal):
+    """A switch may ignore the PC for a while then, but not after a login that nobody answered (Q112)."""
+    daemon.add(MACHINE, ALICE, targets=[CABLE])
+    daemon.backend.errors[CABLE, ALICE] = error
+    assert daemon.after(daemon.logind.log_in, "alice") == (MACHINE, None)
+    assert daemon.backend.after_refusal is after_refusal
+
+
+def test_going_back_after_a_logout_is_no_refusal(daemon):
+    daemon.add(MACHINE, ALICE, targets=[CABLE])
+    assert daemon.after(daemon.logind.log_in, "alice") == (ALICE, None)
+    assert daemon.after(daemon.logind.log_out, "alice") == (MACHINE, None)
+    assert daemon.backend.after_refusal is False
+
+
 def test_a_refused_user_is_tried_only_once(refused):
     for event in (
         lambda: None,
@@ -334,7 +350,7 @@ def killed_during_a_try(daemon, state):
     daemon.logind.log_in("alice")
     real_connect, real_status = daemon.backend.connect, daemon.backend.status
 
-    def connect(target, owner):
+    def connect(target, owner, after_refusal=False):
         raise Killed
 
     def status(target, owner):
@@ -367,7 +383,7 @@ def test_a_cable_that_is_pulled_out_during_a_try(daemon):
     daemon.add(MACHINE, ALICE, targets=[CABLE])
     real = daemon.backend.connect
 
-    def connect(target, owner):
+    def connect(target, owner, after_refusal=False):
         daemon.backend.away.add(CABLE)
         daemon.backend.in_use.clear()
         return False
@@ -405,7 +421,7 @@ def test_a_failure_counts_for_whoever_was_tried(daemon, error):
     daemon.backend.errors[CABLE, ALICE] = error
     real = daemon.backend.connect
 
-    def connect(target, owner):
+    def connect(target, owner, after_refusal=False):
         if owner == ALICE:
             daemon.logind.log_in("bob")
         return real(target, owner)
@@ -479,7 +495,7 @@ def test_whoever_comes_during_a_try_isnt_kept_waiting_for_the_next_one(daemon):
     daemon.add(MACHINE, ALICE)
     real = daemon.backend.connect
 
-    def connect(target, owner):
+    def connect(target, owner, after_refusal=False):
         daemon.logind.log_out("alice")
         daemon.backend.connect = real
         return real(target, owner)

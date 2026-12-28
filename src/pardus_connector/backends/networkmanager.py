@@ -20,6 +20,8 @@
 - A Group Policy's profile (#129) is ``Corp (pc1, group policy)``, next to the one that
   somebody made, which is only kept from connecting meanwhile (``set_aside``). On a cable
   it may work without 802.1X (Q108), and it takes over the socket's IP settings.
+- Otherwise the machine's login on a cable has no time limit: NetworkManager would take
+  another connection after it, one without 802.1X. ``LoginWatcher`` sees when it fails.
 - A profile's file is backed up before it is changed or deleted (#16).
 - Secrets are stored in the profile, NetworkManager's root-only file, and
   are written through ``nmcli connection edit`` on standard input (Q38). They
@@ -140,10 +142,18 @@ def _pairs(properties: dict[str, str]) -> list[str]:
     return [item for pair in properties.items() for item in pair]
 
 
-def _auth_timeout(owner: Owner, optional: bool = False) -> int:
+def _auth_timeout(owner: Owner) -> int:
+    """After how many seconds without an answer a login counts as failed."""
+    return utils.AUTH_TIMEOUT if owner.scope is Scope.MACHINE else utils.USER_AUTH_TIMEOUT
+
+
+def _time_limit(target: Target, owner: Owner, optional: bool = False) -> int:
+    """After how many seconds NetworkManager ends a login."""
     if optional:
         return utils.OPTIONAL_AUTH_TIMEOUT
-    return utils.AUTH_TIMEOUT if owner.scope is Scope.MACHINE else utils.USER_AUTH_TIMEOUT
+    if target.kind is TargetKind.WIRED and owner.scope is Scope.MACHINE:
+        return utils.NO_TIME_LIMIT
+    return _auth_timeout(owner)
 
 
 def _autoconnect(owner: Owner, aside: bool) -> str:
@@ -339,17 +349,22 @@ class NetworkManager(Backend):
         current = self._read(uid)
         if current is None:
             return False
-        autoconnect, changed = _autoconnect(owner, aside), False
-        if current.get(utils.AUTOCONNECT, "") != autoconnect:
+        wanted = {utils.AUTOCONNECT: _autoconnect(owner, aside)}
+        if not owner.policy:  # a policy's profile may work without a login, and is brought up to date with the policy
+            wanted[utils.TIME_LIMIT] = str(_time_limit(target, owner))  # an earlier version set another one
+        changes = {key: value for key, value in wanted.items() if current.get(key, "") != value}
+        if changes:
             backup(*self._files(uid))
-            self._nmcli("connection", "modify", "uuid", uid, utils.AUTOCONNECT, autoconnect)
-            changed = True
+            self._nmcli("connection", "modify", "uuid", uid, *_pairs(changes))
+        is_news = utils.AUTOCONNECT in changes
         if aside and self._active_device(uid) is not None:
             self._nmcli("connection", "down", "uuid", uid)
-            changed = True
-        if changed:
+            is_news = True
+        if is_news:
             log.info("profile %s for %s %s", name, target, "is set aside" if aside else "can be used again")
-        return changed
+        elif changes:
+            log.info("the login of profile %s for %s has another time limit from its next connection on", name, target)
+        return is_news or bool(changes)
 
     def cables(self) -> dict[Target, bool]:
         names = {
@@ -372,12 +387,13 @@ class NetworkManager(Backend):
 
         While it is connecting again, the reason and ``refused`` still say how the last login failed.
         Connected and ``refused`` means that the network asked again since, and NetworkManager didn't notice (#108).
-        Connected with a reason is a cable that works without a login (Q108).
+        Connected with a reason is a cable that works without a login (Q108), also one that must have a login: a port
+        may be open for everyone, and wpa_supplicant takes a refused login for one that worked (#150).
         """
         uid = self.profile_uuid(target, owner)
         if uid not in self._uuids():
             return Status(State.NOT_CONFIGURED)
-        failure, refused = self._logins.failure(uid), self._logins.refused(uid)
+        failure, refused, kept_out = self._logins.failure(uid), self._logins.refused(uid), self._logins.kept_out(uid)
         device = self._active_device(uid) or (target.name if target.kind is TargetKind.WIRED else None)
         if device is None:
             return Status(State.DISCONNECTED) if failure is None else Status(State.FAILED, failure, refused)
@@ -388,11 +404,14 @@ class NetworkManager(Backend):
         if info.get("GENERAL.CON-UUID", "") == uid:
             if state == 100:
                 refused = self._logins.refused_again(uid)
+                if kept_out is not None:
+                    return Status(State.CONNECTED, utils.LOGIN_REFUSED, refused=True)
                 if owner.policy and target.kind is TargetKind.WIRED and self._logged_in(device) is False:
                     return Status(State.CONNECTED, utils.LOGIN_REFUSED if refused else utils.NO_LOGIN, refused)
                 return Status(State.CONNECTED, "", refused)
             if 40 <= state < 100:
-                return Status(State.CONNECTING, failure or "", refused)
+                # The network has refused it since: worth telling, but the machine's login still has its time (Q61).
+                return Status(State.CONNECTING, failure or (kept_out if refuses_us(kept_out) else None) or "", refused)
         if failure is not None and state >= utils.DEVICE_DISCONNECTED:
             return Status(State.FAILED, failure, refused)
         reason = info.get("GENERAL.REASON", "")
@@ -490,7 +509,7 @@ class NetworkManager(Backend):
             # 0: stored in the profile (Q38); 4: not needed.
             "802-1x.password-flags": "0" if password else "4",
             "802-1x.private-key-password-flags": "0" if s.private_key_password else "4",
-            "802-1x.auth-timeout": str(_auth_timeout(owner, s.optional)),
+            utils.TIME_LIMIT: str(_time_limit(target, owner, s.optional)),
         }
         if owner.policy and target.kind is TargetKind.WIRED:  # other profiles don't get a new property
             properties[utils.OPTIONAL] = "yes" if s.optional else "no"
@@ -696,18 +715,23 @@ class NetworkManager(Backend):
             self._logins.failed(uid, refused, refused=refuses_us(refused))  # to NetworkManager, it was only disconnected
             log.error("802.1X on %s with profile %s failed: %s", device, name, refused)
             raise AuthenticationFailed(interface=device, reason=refused)
+        kept_out = self._logins.kept_out(uid)
+        if result.returncode == 0 and kept_out is not None and not optional:  # only NetworkManager thinks it worked (#150)
+            log.error("802.1X on %s with profile %s failed, but the cable works without it: %s", device, name, kept_out)
+            raise AuthenticationFailed(interface=device, reason=kept_out)
         if result.returncode == 0:
             log.info("connected %s with profile %s", device, name)
             if optional and self._logged_in(device) is False:
                 refused = refusal(self._supplicant_log(start, ended).split("\n"), device, ended=True)
                 if refused is not None:
-                    self._logins.asked_again(uid, refused=True)  # ``LoginWatcher`` says so, but maybe later
+                    self._logins.answered(uid, True, let_in=False, reason=refused)  # ``LoginWatcher`` says so, but maybe later
             return True
         info = self._device_info(device) or {}
         reason = info.get("GENERAL.REASON", "")
         code = _code(reason)
         timeout = AuthenticationTimeout(interface=device, seconds=_auth_timeout(owner))
-        if utils.NO_SECRETS in result.stderr:
+        is_waiting = result.returncode == utils.WAIT_IS_OVER and _code(info.get("GENERAL.STATE", "")) == utils.DEVICE_CONFIG
+        if utils.NO_SECRETS in result.stderr or is_waiting:  # it may go on waiting for an answer
             refused = refusal(self._supplicant_log(start, ended).split("\n"), device, ended=True)
             if refused is None and Checker.is_full_timeout(seconds, _auth_timeout(owner)):
                 error: PardusConnectorError = timeout
@@ -715,6 +739,8 @@ class NetworkManager(Backend):
                 error = AuthenticationFailed(interface=device, reason=refused or utils.NO_SECRETS)
         elif optional and (refused := refusal(self._supplicant_log(start, ended).split("\n"), device, ended=True)):
             error = AuthenticationFailed(interface=device, reason=refused)
+        elif kept_out is not None and self._available_device(target) is not None:  # wpa_supplicant went on, for no address
+            error = AuthenticationFailed(interface=device, reason=kept_out)
         elif code == utils.REASON_AUTH_TIMEOUT:
             error = timeout
         elif code in utils.REASON_AUTH_FAILED:

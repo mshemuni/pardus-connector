@@ -42,6 +42,7 @@ from pardus_connector.enrollment.dns_name import DnsHostName
 from pardus_connector.enrollment.machine import MachineCertificate
 from pardus_connector.errors import (
     AuthenticationFailed,
+    AuthenticationTimeout,
     DnsHostNameWrong,
     InvalidProfile,
     MachineAccountMissing,
@@ -455,6 +456,10 @@ class PolicyProfiles:
         machine, users, new = parts.get(Scope.MACHINE), parts.get(Scope.USER), None
         was_aside = self._profiles.covering(target, stored) is not None
         before = next((p for p in stored if p.target == target and self._is_connected(p)), None)
+        # There must be a login, and nobody has one here now: the PC is waiting for an answer, or the cable has worked without
+        # a login so far. No answer says nothing about new settings then, and those from before mustn't come back for it.
+        waits = not network.optional and (before is None or not self._profiles.status(before).has_used_login)
+        earlier, was_tested = record.current, record.tested
         if machine is not None:
             old = look.mine.get(Scope.MACHINE)
             had = old is not None and self._profiles.status(old).state is not State.NOT_CONFIGURED
@@ -466,7 +471,7 @@ class PolicyProfiles:
                             self._profiles.save(profile, connect=False, build=lambda _connector, _settings: None)
                             record.current, record.tested = network, False
                         raise missing
-                    changed = self._put_to_use(profile, lambda: self._profiles.save(profile, connect=had))
+                    changed = self._put_to_use(profile, lambda: self._profiles.save(profile, connect=had and not waits))
                     if had and not changed and record.refused == network.id:  # an administrator asked for another try
                         error = self._log_in(old, record)
                         if error is not None:
@@ -482,7 +487,8 @@ class PolicyProfiles:
                     log.error("the Group Policy %s can't be used for %s yet: %s", network.policy, target, error)
                     change(Action.UNUSABLE, machine, profile.name, *_problems(error))
                     return changes
-                new = None if had else replace(profile, settings=self._profiles.load(profile.name).settings)
+                if not had or (waits and changed):
+                    new = replace(profile, settings=self._profiles.load(profile.name).settings)
                 change((Action.CHANGED if changed else Action.SAME) if had else Action.CREATED, machine, profile.name)
                 if not had:
                     record.tested = False
@@ -508,14 +514,19 @@ class PolicyProfiles:
                 else:
                     if changed:
                         self._switcher.changed(profile)
+                        if waits:
+                            self._switcher.disconnect(profile)  # who is at the screen has to log in now too, or again
                     change((Action.CHANGED if changed else Action.SAME) if old else Action.CREATED, users, profile.name)
 
         if new is not None:
             error = self._log_in(new, record)
             if error is not None:
-                if self._is_wrong(error, before is not None) and self._go_back(target, record, network, error):
+                if self._is_wrong(error, before is not None, waits) and self._go_back(
+                    target, record, network, error, earlier if had else None, was_tested
+                ):
+                    brought = (Action.CREATED, Action.CHANGED)
                     return [
-                        replace(each, action=Action.REFUSED, problems=_problems(error)) if each.action is Action.CREATED else each
+                        replace(each, action=Action.REFUSED, problems=_problems(error)) if each.action in brought else each
                         for each in changes
                     ]
                 changes = [
@@ -548,30 +559,48 @@ class PolicyProfiles:
         record.tested, record.worked, record.refused, record.reason = True, record.current, "", None
 
     @staticmethod
-    def _is_wrong(error: PardusConnectorError, worked_before: bool) -> bool:
+    def _is_wrong(error: PardusConnectorError, worked_before: bool, without_login: bool = False) -> bool:
         """Whether the settings are to blame for a login that failed.
 
         They are if the network refused it, or this PC the server, and also if the same network worked just before. Where
-        nothing worked, no answer says nothing about them.
+        nothing worked, or it worked ``without_login``, no answer says nothing about them.
         """
+        if without_login and isinstance(error, AuthenticationTimeout):
+            return False
         return isinstance(error, AuthenticationFailed) or (worked_before and isinstance(error, backends_utils.LOGIN_ERRORS))
 
     def _refuse(self, target: Target, record: _Record, network: NetworkPlan, error: PardusConnectorError) -> None:
         log.error("the settings of the Group Policy %s don't work on %s, so they aren't tried again until they change: %s", network.policy, target, error)  # fmt: skip
         record.refused, record.reason = network.id, _problem(error)
 
-    def _go_back(self, target: Target, record: _Record, network: NetworkPlan, error: PardusConnectorError) -> bool:
-        """The policy's new settings don't work: use what worked before them. Return ``False`` if there is nothing."""
+    def _go_back(
+        self,
+        target: Target,
+        record: _Record,
+        network: NetworkPlan,
+        error: PardusConnectorError,
+        earlier: NetworkPlan | None = None,
+        was_tested: bool = True,
+    ) -> bool:
+        """The policy's new settings don't work: use what worked before them. Return ``False`` if there is nothing.
+
+        That is what logged in last. ``earlier`` is for settings that were in use without a login.
+        """
         self._refuse(target, record, network, error)
+        if earlier is None:
+            earlier, was_tested = record.worked, True
         here = [profile for profile in self._profiles.stored() if profile.target == target]
         mine = {profile.scope: profile for profile in here if profile.policy is not None}
-        if record.worked is not None and record.worked.id != network.id:
-            log.warning("%s: going back to the settings that the Group Policy %s had before", target, record.worked.policy)
-            record.current, record.tested = record.worked, True
-            for part in record.worked.parts:
-                with self._made(target, record.worked, part, mine.pop(part.scope, None)) as profile:
+        if earlier is not None and earlier.id != network.id:
+            log.warning("%s: going back to the settings that the Group Policy %s had before", target, earlier.policy)
+            record.current, record.tested = earlier, was_tested
+            for part in earlier.parts:
+                with self._made(target, earlier, part, mine.pop(part.scope, None)) as profile:
                     try:
-                        self._put_to_use(profile, lambda each=profile: self._profiles.save(each, connect=each.scope is Scope.MACHINE))
+                        # First only stored: they are better than the wrong ones, also if nobody answers now.
+                        self._put_to_use(profile, lambda each=profile: self._profiles.save(each, connect=False))
+                        if part.scope is Scope.MACHINE and self._switcher.connects(target, profile.owner):
+                            self._switcher.connect(profile)
                     except PardusConnectorError as problem:
                         log.error("%s: the settings from before don't work either: %s", target, problem)
             for profile in mine.values():

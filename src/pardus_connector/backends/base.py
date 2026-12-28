@@ -159,6 +159,9 @@ class Backend(ABC):
 
         Its settings and secrets stay, for when the Group Policy that came
         before it is gone (Q109). It is disconnected if it is in use.
+
+        One that somebody made also gets what an earlier version didn't set,
+        without connecting it again.
         """
 
     @abstractmethod

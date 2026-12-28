@@ -212,6 +212,10 @@ class Switcher:
             self.failed(profile, error)
             raise
 
+    def disconnect(self, profile: Profile) -> None:
+        """Stop using a profile. ``settle`` then puts the right one into use, which may be the same."""
+        self._backend.disconnect(profile.target, profile.owner)
+
     def changed(self, profile: Profile) -> None:
         """A profile has new settings, or someone asked for it, so it may be tried again."""
         if profile.scope is Scope.USER:

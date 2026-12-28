@@ -363,6 +363,175 @@ def test_a_cable_where_nothing_asks_for_a_login(daemon, enforced):
     assert (record.tested, record.worked, record.refused) == (False, None, "")
 
 
+def test_a_policy_begins_to_ask_for_a_login(daemon):
+    """Where nothing asks for one, no answer isn't the policy's fault: the PC waits, and its old settings don't come back."""
+    daemon.domain.sets_up()
+    daemon.backend.without_login.add(CABLE)
+    daemon.follow()
+    assert daemon.backend.in_use == {CABLE: PC}
+    daemon.domain.sets_up(enforced=True)
+    assert daemon.follow() == [("changed", "policy-eno1-pc"), ("changed", "policy-eno1-users")]
+    assert "no answer" in daemon.why()[0]
+    assert not daemon.backend.profiles[CABLE, PC].optional
+    assert daemon.backend.in_use == {}
+    record = daemon.service._policies.known.records[CABLE]
+    assert (record.tested, record.refused, record.worked) == (False, "", None)
+
+    daemon.backend.logins.clear()
+    assert daemon.follow() == [("same", "policy-eno1-pc"), ("same", "policy-eno1-users")]
+    assert daemon.backend.logins == []  # it is waiting already
+    daemon.backend.without_login.clear()  # the switch begins to ask
+    daemon.backend.autoconnect(CABLE, PC)
+    assert daemon.settle() == PC
+    assert daemon.service._policies.known.records[CABLE].tested
+
+
+def test_a_policy_that_begins_to_ask_for_a_login_logs_in_at_once(daemon, monkeypatch):
+    daemon.domain.sets_up()
+    daemon.backend.without_login.add(CABLE)
+    daemon.follow()
+    connect = daemon.backend.connect
+    monkeypatch.setattr(daemon.backend, "connect", lambda *a: (daemon.backend.without_login.clear(), connect(*a))[1])
+    daemon.domain.sets_up(enforced=True)
+    assert daemon.follow() == [("changed", "policy-eno1-pc"), ("changed", "policy-eno1-users")]
+    assert (daemon.why(), daemon.backend.in_use) == ([], {CABLE: PC})
+    record = daemon.service._policies.known.records[CABLE]
+    assert record.tested and record.worked == record.current
+
+
+@pytest.mark.parametrize("error", [REJECTED, CommandFailed(command="nmcli", status=4, output="no address")])
+def test_a_policy_that_begins_to_ask_for_a_login_is_wrong(daemon, monkeypatch, error):
+    """Then the cable works again as before, without a login."""
+    daemon.domain.sets_up()
+    daemon.backend.without_login.add(CABLE)
+    daemon.follow()
+    connect = daemon.backend.connect
+
+    def fails_if_it_must_log_in(target, owner):
+        daemon.backend.errors = {} if daemon.backend.profiles[target, owner].optional else {(target, owner): error}
+        return connect(target, owner)
+
+    monkeypatch.setattr(daemon.backend, "connect", fails_if_it_must_log_in)
+    daemon.domain.sets_up(enforced=True, given={Scope.MACHINE: {"identity": "wrong"}, Scope.USER: {"domain": "other.org"}})
+    assert daemon.follow() == [("refused", "policy-eno1-pc"), ("refused", "policy-eno1-users")]
+    assert daemon.backend.in_use == {CABLE: PC}
+    assert (daemon.backend.profiles[CABLE, PC].optional, daemon.backend.profiles[CABLE, PC].identity) == (True, "pc1")
+    assert daemon.profiles.load("policy-eno1-users").settings["domain"] == "example.org"
+    record = daemon.service._policies.known.records[CABLE]
+    assert (record.tested, record.worked, record.current.optional) == (False, None, True)
+    daemon.backend.logins.clear()
+    assert [action for action, _ in daemon.follow()] == ["refused", "refused"]
+    assert daemon.backend.logins == []
+
+
+def test_a_policy_begins_to_ask_for_a_login_where_there_was_one(daemon):
+    """Then somebody has to answer: if nobody does, the new settings are wrong."""
+    daemon.domain.sets_up()
+    daemon.follow()
+    daemon.backend.errors[CABLE, PC] = SILENT
+    daemon.domain.sets_up(enforced=True)
+    assert daemon.follow() == [("refused", "policy-eno1-pc")]
+    assert daemon.backend.in_use == {CABLE: PC}
+    assert daemon.backend.profiles[CABLE, PC].optional
+
+
+def test_a_policy_begins_to_ask_for_a_login_while_somebody_is_there(daemon):
+    daemon.domain.sets_up()
+    daemon.backend.without_login.add(CABLE)
+    daemon.follow()
+    person = daemon.log_in()
+    assert person.scope is Scope.USER
+    daemon.domain.sets_up(enforced=True)
+    assert daemon.follow() == [("changed", "policy-eno1-pc"), ("changed", "policy-eno1-users")]
+    assert daemon.backend.in_use == {}  # not without a login any more
+    assert daemon.settle() is None
+    assert daemon.backend.logins == [(CABLE, person), (CABLE, PC)]
+    assert daemon.settle() is None
+    assert daemon.backend.logins == []
+
+
+@pytest.mark.parametrize(("kind", "target"), [(TargetKind.WIRED, CABLE), (TargetKind.WIFI, WIFI)])
+def test_a_policy_changes_while_the_pc_waits_for_an_answer(daemon, kind, target):
+    """The new settings stay, so they are there when somebody answers. Otherwise every update would try them again."""
+    ssids = [target.name] if kind is TargetKind.WIFI else []
+    daemon.domain.sets_up(kind, *ssids, logins=(Scope.MACHINE,), enforced=True)
+    daemon.backend.errors[target, PC] = AuthenticationTimeout(interface="eno1", seconds=75)
+    ((_, name),) = daemon.follow()
+    daemon.domain.sets_up(kind, *ssids, logins=(Scope.MACHINE,), enforced=True, given={Scope.MACHINE: {"identity": "pc1-new"}})
+    daemon.backend.logins.clear()
+    assert daemon.follow() == [("changed", name)]
+    assert "no answer" in daemon.why()[0]
+    assert daemon.backend.logins == [(target, PC)]  # once
+    assert daemon.backend.profiles[target, PC].identity == "pc1-new"
+    assert daemon.follow() == [("same", name)]
+    assert daemon.backend.logins == [(target, PC)]
+
+    daemon.backend.errors[target, PC] = REJECTED  # somebody answers, and refuses what changed next
+    daemon.domain.sets_up(kind, *ssids, logins=(Scope.MACHINE,), enforced=True, given={Scope.MACHINE: {"identity": "wrong"}})
+    assert daemon.follow() == [("refused", name)]
+    assert daemon.backend.profiles[target, PC].identity == "pc1-new"
+    record = daemon.service._policies.known.records[target]
+    assert (record.tested, record.worked) == (False, None)
+
+
+def test_a_first_login_is_refused_after_settings_that_never_got_a_certificate(daemon):
+    """Nothing has worked yet, so there is nothing to go back to. The new profile stays, with the reason."""
+    daemon.world.outcome = Outcome.WAITING
+    daemon.domain.sets_up(given={Scope.MACHINE: certificate(daemon)}, logins=(Scope.MACHINE,), enforced=True)
+    assert daemon.follow() == [("unusable", "policy-eno1-pc")]
+    daemon.backend.errors[CABLE, PC] = REJECTED
+    daemon.domain.sets_up(logins=(Scope.MACHINE,), enforced=True)
+    assert daemon.follow() == [("created", "policy-eno1-pc")]
+    assert "rejected" in daemon.why()[0]
+    assert daemon.backend.profiles[CABLE, PC].identity == "pc1"
+
+
+@pytest.mark.parametrize("error", [REJECTED, SILENT])
+def test_going_back_when_what_worked_doesnt_work_now_either(daemon, error):
+    """The settings from before are there all the same, not the refused ones."""
+    daemon.domain.sets_up()
+    daemon.follow()
+    daemon.backend.away.add(CABLE)
+    daemon.backend.in_use.clear()
+    daemon.domain.sets_up(given={Scope.MACHINE: {"identity": "wrong"}})
+    daemon.follow()
+    daemon.backend.errors[CABLE, PC] = REJECTED
+    daemon.backend.autoconnect(CABLE, PC)
+    daemon.backend.errors[CABLE, PC] = error
+    assert daemon.settle() is None
+    assert daemon.backend.profiles[CABLE, PC].identity == "pc1"
+    assert daemon.profiles.load("policy-eno1-pc").settings["identity"] == "pc1"
+    assert [action for action, _ in daemon.follow()] == ["refused", "refused"]
+
+
+def test_going_back_is_no_login_for_the_pc_while_somebody_is_there(daemon):
+    """Their own connection is the right one."""
+    daemon.domain.sets_up()
+    daemon.follow()
+    person = daemon.log_in()
+    assert person.scope is Scope.USER
+    daemon.backend.away.add(CABLE)
+    daemon.backend.in_use.clear()
+    daemon.domain.sets_up(given={Scope.MACHINE: {"identity": "wrong"}})
+    daemon.follow()
+    daemon.backend.errors[CABLE, PC] = REJECTED
+    daemon.backend.autoconnect(CABLE, PC)
+    assert daemon.settle() == person
+    assert daemon.backend.profiles[CABLE, PC].identity == "pc1"
+    assert daemon.backend.logins == [(CABLE, person)]
+
+
+def test_a_person_stays_connected_where_no_login_is_asked_for(daemon):
+    """The policy has new settings, but the cable may still work without a login."""
+    daemon.domain.sets_up()
+    daemon.backend.without_login.add(CABLE)
+    daemon.follow()
+    person = daemon.log_in()
+    daemon.domain.sets_up(given={Scope.USER: {"server_name": "radius2.example.org"}})
+    assert daemon.follow() == [("same", "policy-eno1-pc"), ("changed", "policy-eno1-users")]
+    assert daemon.backend.in_use == {CABLE: person}
+
+
 def test_wifi_networks(daemon):
     daemon.domain.sets_up(TargetKind.WIFI, "Corp", GUEST.name)
     assert [name for _, name in daemon.follow()] == [

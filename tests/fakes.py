@@ -100,6 +100,7 @@ class FakeBackend(Backend):
         self.checked_files = None  # what checks_private_files() says (#83)
         self.sockets = {}  # what cables() says
         self.aside = set()  # (target, owner) of the profiles that are kept from being used (#129)
+        self.open = set()  # targets that let everybody in, also after a refusal. NetworkManager then says "connected" (#150)
         self.without_login = set()  # targets where nothing asks for 802.1X: only an optional profile works there
 
     def apply(self, target, owner, settings, connect=True, aside=False):
@@ -148,7 +149,11 @@ class FakeBackend(Backend):
             return True  # the port is open for everyone
         if error is not None:
             self.in_use.pop(target, None)
-            self.failures[target, owner] = error
+            if target in self.open and isinstance(error, AuthenticationFailed):
+                self.in_use[target] = owner
+                self.refused_again.add(target)
+            else:
+                self.failures[target, owner] = error
             raise error
         self.failures.pop((target, owner), None)
         self.in_use[target] = owner
@@ -195,7 +200,9 @@ class FakeBackend(Backend):
             return Status(State.NOT_CONFIGURED)
         if self.in_use.get(target) == owner:
             refused = target in self.refused_again
-            reason = "" if target not in self.without_login else LOGIN_REFUSED if refused else NO_LOGIN
+            if refused and target in self.without_login | self.open:
+                return Status(State.CONNECTED, LOGIN_REFUSED, refused)
+            reason = NO_LOGIN if target in self.without_login else ""
             return Status(State.CONNECTED, reason, refused)
         failure = self.failures.get((target, owner))
         if failure is not None:

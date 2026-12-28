@@ -36,6 +36,19 @@ pardus-connector (0.3.0) unstable; urgency=medium
   * Say why a login failed in Turkish too. Until now this part was English.
   * `pardus-connector policy` shows what Group Policy says about 802.1X for this
     PC, and which profiles it would give (#125). It changes nothing.
+  * Create and update profiles from Group Policy, as Windows does (#129): on
+    every PC in a domain, when it starts and then every 90 to 120 minutes.
+    Profiles that somebody made for the same network are set aside meanwhile.
+    [group_policy] follow = no in the settings file switches it off.
+  * A profile for the machine itself waits for the login on a cable for as long
+    as it takes (#129). Until now, NetworkManager took another connection
+    without 802.1X after a while, if there was one, and stayed on it. So where
+    nothing asks for 802.1X, such a cable has no network.
+  * Notice when the network refuses the machine's certificate and the switch
+    then says nothing for a minute (#150). wpa_supplicant takes that for a
+    login that worked. So a refused new certificate counted as accepted, and
+    the one before it didn't come back. `pardus-connector status` now names a
+    refusal at once, not after 75 seconds.
   * The CA's host and the domain controller must be names, not IP addresses,
     in a profile that is created or changed (#128).
   * Refuse a CA certificate file that holds no certificate when a profile is

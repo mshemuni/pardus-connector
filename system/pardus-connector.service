@@ -4,6 +4,8 @@ Description=pardus-connector: 802.1X authentication
 Documentation=https://github.com/mshemuni/pardus-connector
 # Started before NetworkManager, so that the daemon sees every login, the first one at boot too (Q58).
 Before=NetworkManager.service
+# At a shutdown, the order is the other way round: the daemon stops while the system bus is still there (#156).
+After=dbus.service
 
 [Service]
 Type=dbus

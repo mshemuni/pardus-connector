@@ -90,6 +90,9 @@ AUTOCONNECT_PRIORITY = 50
 # Profile UUIDs are derived from this machine's ID, so repeated runs find the same profile.
 MACHINE_ID_FILE = Path("/etc/machine-id")
 
+# Where NetworkManager keeps the profiles that aren't on the disk: /run is in memory.
+IN_MEMORY = Path("/run/NetworkManager")
+
 # nmcli's exit status when a connection or device doesn't exist.
 NOT_FOUND = 10
 

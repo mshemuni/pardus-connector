@@ -1,5 +1,6 @@
 """Tests for the NetworkManager backend. nmcli is replaced by a fake, so nothing touches the real network."""
 
+import dataclasses
 import logging
 import queue
 import subprocess
@@ -21,7 +22,10 @@ from pardus_connector.backends.networkmanager import NetworkManager
 from pardus_connector.backends.supplicant import Result, run_command
 from pardus_connector.backends.utils import LOGIN_REFUSED, NO_LOGIN, NO_SUCCESS, SERVER_NOT_ACCEPTED
 from pardus_connector.connectors import EapMethod, EapSettings, Login, Scope
+from pardus_connector.connectors.domain_login import DomainLoginSSO
+from pardus_connector.connectors.password import UserPassword
 from pardus_connector.errors import AuthenticationFailed, AuthenticationTimeout, CommandFailed
+from pardus_connector.profiles import Profile, Profiles
 
 PASSWORD = "s3cret-pass"
 NEW_PASSWORD = "n3w-s3cret"
@@ -97,6 +101,7 @@ class FakeNmcli:
         self.down = threading.Event()
         self.reacted = threading.Event()  # pardus-connector has read every message, or has ended the login
         self.fail_change = ""  # a `connection modify` with this in it fails
+        self.written = []  # everything that was ever on the disk
         self.calls = []
 
     # helpers for tests
@@ -174,6 +179,9 @@ class FakeNmcli:
     def __call__(self, args, stdin=None):
         self.calls.append((list(args), stdin))
         ok = Result(0, "", "")
+        temporary = args[:3] == ["connection", "modify", "--temporary"]
+        if temporary:
+            args = [*args[:2], *args[3:]]
         match args:
             case ["--terse", "--show-secrets", "connection", "show", "uuid", uid]:
                 if uid not in self.profiles:
@@ -206,12 +214,12 @@ class FakeNmcli:
                 return Result(0, "".join(f"{k}:{v}\n" for k, v in info.items()), "")
             case ["connection", "add", *rest]:
                 props = dict(zip(rest[::2], rest[1::2]))
-                uid, name = props.pop("connection.uuid"), props.pop("con-name")
+                uid, name, on_disk = props.pop("connection.uuid"), props.pop("con-name"), props.pop("save", "yes") == "yes"
                 kind = {"connection.type": "802-3-ethernet" if props["type"] == "ethernet" else "802-11-wireless"}
                 kind["connection.interface-name"] = props["ifname"].removeprefix("*")
                 self.profiles[uid] = {"props": {"connection.id": name, "connection.uuid": uid}, "kind": kind, "file": None}
                 self.profile(uid).update({k: v for k, v in props.items() if k not in ("type", "ifname")})
-                self._save(uid)
+                self._save(uid, on_disk)
                 return ok
             case ["connection", "modify", "uuid", uid, *rest]:
                 if self.fail_change and any(self.fail_change in each for each in rest):
@@ -222,20 +230,20 @@ class FakeNmcli:
                 if changes.get(f"{RAW}-flags") == "4":
                     changes[RAW] = ""  # only this clears them
                 self.profile(uid).update(changes)
-                self._save(uid)
+                self._save(uid, not temporary)
                 return ok
             case ["connection", "edit", "uuid", uid]:
                 lines = stdin.removesuffix("\n").split("\n")
                 assert lines[0] == "nmcli save-confirmation no"
-                assert lines[-2:] == ["save persistent", "quit"]
+                assert lines[-2] in ("save persistent", "save temporary") and lines[-1] == "quit"
                 for line in lines[1:-2]:
                     _, key, value = line.split(" ", 2)
                     self.profile(uid)[key] = value
-                self._save(uid)
+                self._save(uid, lines[-2] == "save persistent")
                 return Result(0, "".join(f"nmcli> {line}\n" for line in lines), "")
             case ["connection", "delete", "uuid", uid]:
                 file = self.profiles.pop(uid)["file"]
-                file.unlink() if file else None
+                file.unlink(missing_ok=True) if file else None
                 for dev in [dev for dev, active in self.active.items() if active == uid]:
                     del self.active[dev]
                     self.devices[dev][1:] = ["disconnected", ""]
@@ -274,10 +282,17 @@ class FakeNmcli:
             return "file://" + value
         return "" if value in self.withheld else value
 
-    def _save(self, uid):
+    def _save(self, uid, on_disk=True):
+        """Without ``on_disk``, only in memory. A later change that isn't temporary writes it to the disk (seen on 1.52, #156)."""
         profile = self.profiles[uid]
-        profile["file"] = self.directory / f"{profile['props']['connection.id']}.nmconnection"
+        file = f"{profile['props']['connection.id']}.nmconnection"
+        if not on_disk:
+            assert profile["file"] is None or profile["file"].is_relative_to(nm_utils.IN_MEMORY), "the old file stays on the disk"
+            profile["file"] = nm_utils.IN_MEMORY / "system-connections" / file
+            return
+        profile["file"] = self.directory / file
         profile["file"].write_text("".join(f"{k}={v}\n" for k, v in sorted(profile["props"].items())))
+        self.written.append(profile["file"].read_text())
 
 
 @pytest.fixture(autouse=True)
@@ -1803,6 +1818,65 @@ def test_a_login_is_stored_for_that_person_alone_and_never_backed_up(fake, backe
     assert backend.stored_login(WIRED, ANY_USER) is None
     assert not backup_dir.exists()
     assert password not in " ".join(fake.all_arguments())
+
+
+@pytest.mark.parametrize("owner", [ANY_USER, ALICE, Owner(Scope.USER, policy=True)])
+def test_a_login_never_reaches_the_disk(fake, backend, backup_dir, owner):
+    """#156: a shutdown stops NetworkManager before the daemon can delete anything, and a power cut stops everything."""
+    fake.add_foreign_profile("5b0e", "Office", device="eno1", ipv4_method="manual", ipv4_addresses="192.0.2.7/24")
+    uid = backend.profile_uuid(WIRED, owner)
+    for password in ("the-first", "the-second", " third\t"):  # the last one is stored as bytes
+        backend.apply(WIRED, owner, ttls(identity="alice@example.org", password=password, person="alice"), connect=False)
+        assert backend.stored_login(WIRED, owner).password == password
+    fake.profile(uid)["connection.id"] = "an old name"
+    fake.profile(uid)["connection.autoconnect"] = "yes"
+    backend.set_aside(WIRED, owner, True)
+    backend.apply(WIRED, owner, ttls(identity="alice@example.org", password="the-fourth", person="alice"))
+    fake.fail_like_nm_1_52(REFUSED)
+    with pytest.raises(AuthenticationFailed):  # so the settings from before come back
+        backend.apply(WIRED, owner, ttls(identity="alice@example.com", password="the-fifth", person="alice"))
+    assert backend.stored_login(WIRED, owner) == Login("alice", "alice@example.org", "the-fourth")
+    assert fake.profiles[uid]["file"].is_relative_to("/run")
+    assert backend.remove(WIRED, owner) is True
+    assert fake.written == [] and list(fake.directory.iterdir()) == [] and not backup_dir.exists()
+
+
+def test_only_a_login_is_kept_in_memory(fake, backend):
+    """The machine's password and the one somebody entered for their profile are needed after a restart of the PC."""
+    for owner in (MACHINE, ALICE):
+        backend.apply(WIRED, owner, ttls(), connect=False)
+        backend.apply(WIRED, owner, ttls(password=NEW_PASSWORD), connect=False)
+        assert NEW_PASSWORD in fake.profiles[backend.profile_uuid(WIRED, owner)]["file"].read_text()
+
+
+def test_a_profile_that_gets_the_domain_login_doesnt_keep_its_old_file(fake, backend, tmp_path, monkeypatch):
+    """The login would be written into the connection that is on the disk."""
+    monkeypatch.setattr(utils, "PROFILE_DIR", tmp_path / "profiles")
+    monkeypatch.setattr(utils, "FILES_DIR", tmp_path / "files")
+    profiles = Profiles(backend, {UserPassword.name: UserPassword, DomainLoginSSO.name: DomainLoginSSO})
+    settings = {"identity": "alice@example.org", "password": PASSWORD, "check_server": False}
+    password = Profile(name="cable", target=WIRED, scope=Scope.USER, user="alice", connector=UserPassword.name, settings=settings)
+    profiles.save(password, connect=False)
+    uid = backend.profile_uuid(WIRED, ALICE)
+    assert fake.profiles[uid]["file"].exists()
+    domain_login = dataclasses.replace(password, connector="domain-login", settings={"check_server": False, "domain": "example.org"})
+    profiles.save(domain_login, connect=False)
+    assert uid not in fake.profiles and list(fake.directory.iterdir()) == []
+    fake.written.clear()
+    profiles.apply("cable", login=Login("alice", "alice@example.org", "the-login"), connect=False)
+    assert profiles.stored_login(domain_login).password == "the-login"
+    assert fake.written == [] and list(fake.directory.iterdir()) == []
+
+
+def test_a_login_that_an_earlier_version_wrote_to_the_disk(fake, backend):
+    """Somebody is logged in while the package is upgraded. Their connection goes on as it is, and is deleted at the logout."""
+    backend.apply(WIRED, ANY_USER, ttls(identity="alice@example.org", person="alice"), connect=False)
+    uid = backend.profile_uuid(WIRED, ANY_USER)
+    fake._save(uid)
+    backend.apply(WIRED, ANY_USER, ttls(identity="alice@example.org", password=NEW_PASSWORD, person="alice"), connect=False)
+    assert backend.stored_login(WIRED, ANY_USER).password == NEW_PASSWORD
+    assert backend.remove(WIRED, ANY_USER, back_up=False) is True
+    assert list(fake.directory.iterdir()) == []
 
 
 def test_a_named_users_login_is_stored_for_the_account_that_logged_in(fake, backend):

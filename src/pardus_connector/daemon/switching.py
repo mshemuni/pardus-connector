@@ -355,9 +355,12 @@ class Switcher:
 class Worker:
     """Runs ``settle`` in a thread of its own each time ``wake`` is called. Calls that come together count as one."""
 
-    def __init__(self, settle: Callable[[], float | None]) -> None:
+    def __init__(self, settle: Callable[[], float | None], held: Callable[[], None] = lambda: None) -> None:
         self._settle = settle
+        self._held = held
         self._woken = threading.Event()
+        self._may_run = threading.Event()
+        self._may_run.set()
 
     def start(self) -> None:
         threading.Thread(target=self._run, name="switching", daemon=True).start()
@@ -365,13 +368,30 @@ class Worker:
     def wake(self) -> None:
         self._woken.set()
 
+    def hold(self, on: bool) -> None:
+        """Don't run while the PC shuts down (#156): NetworkManager stops before the daemon, and everybody is logged out.
+
+        A run that is going on ends first. Then ``held`` is called. If the shutdown is called off, it runs again.
+        """
+        if on:
+            self._may_run.clear()
+        else:
+            self._may_run.set()
+        self._woken.set()
+
     def _run(self) -> None:
         pause = None
         while True:
             self._woken.wait(pause)
+            if not self._may_run.is_set():
+                self._held()
+                self._may_run.wait()
             self._woken.clear()
             try:
                 pause = self._settle()
+            except PardusConnectorError as error:  # such as when NetworkManager is stopped: its return is an event
+                log.error("can't put the right connections into use: %s", error)
+                pause = None
             except Exception:
                 log.exception("switching failed")
                 pause = None

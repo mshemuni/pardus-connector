@@ -1,6 +1,8 @@
 """Who is at the PC's own screen, from systemd's login service, logind (#41, Q57)."""
 
+import contextlib
 import logging
+import os
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -110,18 +112,61 @@ class Logind:
 
     def __init__(self, connection) -> None:  # type: ignore[no-untyped-def]
         self._connection = connection
+        self._delays: list[int] = []  # an open file: a shutdown waits until it is closed
 
-    def start(self, changed: Callable[[], None]) -> None:
-        """Call ``changed`` when a session starts, ends, or moves to the foreground or away from it."""
+    def start(self, changed: Callable[[], None], shutting_down: Callable[[bool], None]) -> None:
+        """Call ``changed`` when a session starts, ends, or moves to the foreground or away from it.
+
+        ``shutting_down`` is called with ``True`` before a shutdown or restart of the PC ends anything, and
+        with ``False`` if it is called off. The shutdown then waits for ``let_shut_down``, but at most
+        5 seconds, which is logind's own limit.
+        """
         from gi.repository import Gio
 
-        def receive(_connection, _sender, _path, _interface, _signal, _parameters, *_data):  # type: ignore[no-untyped-def]
-            changed()
+        def receive(_connection, _sender, path, _interface, signal, _parameters, *_data):  # type: ignore[no-untyped-def]
+            # logind's own properties aren't about a session. One changes right before a shutdown is announced (#156).
+            if signal != "PropertiesChanged" or path != utils.LOGIND_MANAGER[0]:
+                changed()
 
         for interface, signal in ((utils.LOGIND_MANAGER[1], "SessionNew"), (utils.LOGIND_MANAGER[1], "SessionRemoved"), (root_utils.DBUS_PROPERTIES, "PropertiesChanged")):  # fmt: skip
             self._connection.signal_subscribe(
                 utils.LOGIND, interface, signal, None, None, Gio.DBusSignalFlags.NONE, receive
             )
+
+        def prepare(_connection, _sender, _path, _interface, _signal, parameters, *_data):  # type: ignore[no-untyped-def]
+            (begins,) = parameters.unpack()
+            shutting_down(begins)
+            if not begins:
+                self._delay_shutdown()
+
+        self._connection.signal_subscribe(
+            utils.LOGIND, utils.LOGIND_MANAGER[1], "PrepareForShutdown", None, None, Gio.DBusSignalFlags.NONE, prepare
+        )
+        self._delay_shutdown()
+
+    def let_shut_down(self) -> None:
+        """Nothing is going on any more, so a shutdown that has begun needn't wait."""
+        with contextlib.suppress(IndexError):  # the worker's thread and the main one may both be here
+            while True:
+                os.close(self._delays.pop())
+
+    def _delay_shutdown(self) -> None:
+        """Ask logind to wait for ``let_shut_down`` at the next shutdown. Doesn't wait for the answer, as logind may start later."""
+        from gi.repository import Gio, GLib
+
+        def answered(connection, result, *_data):  # type: ignore[no-untyped-def]
+            try:
+                _, files = connection.call_with_unix_fd_list_finish(result)
+            except GLib.Error as error:
+                log.warning("a shutdown won't wait until the connections are changed: %s", error.message)
+                return
+            self.let_shut_down()  # the one from before, if there still is one
+            self._delays.extend(files.steal_fds())
+
+        self._connection.call_with_unix_fd_list(
+            utils.LOGIND, *utils.LOGIND_MANAGER, "Inhibit", GLib.Variant("(ssss)", utils.SHUTDOWN_DELAY),
+            GLib.VariantType("(h)"), Gio.DBusCallFlags.NONE, -1, None, None, answered,
+        )  # fmt: skip
 
     def sessions(self) -> list[Session]:
         """Raises ``OSError`` if logind doesn't answer."""

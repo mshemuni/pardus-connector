@@ -155,7 +155,7 @@ The tests never touch the system. Those in `tests/test_bus.py` run the daemon an
 
 Those in `tests/test_icpr.py` talk to a fake AD CS on this machine. They need impacket and are skipped without it, as are some in `tests/test_group_policy.py`. So install it before changing `src/pardus_connector/enrollment/` or `src/pardus_connector/group_policy/`.
 
-GitHub runs every test on each pull request and on `main` (`.github/workflows/ci.yml`): with Python 3.13 in a Debian 13 container with the system's packages, and with Python 3.12 in a venv as described above. A skipped test fails the run there, as every package is installed. The same workflow builds the package, and a `v*` tag attaches it to a GitHub release. The tests are written for an ordinary user, not `root`, and for any umask.
+GitHub runs every test on each pull request and on `main` (`.github/workflows/ci.yml`): with Python 3.13 in a Debian 13 container with the system's packages, and with Python 3.12 in a venv as described above. A skipped test fails the run there, as every package is installed. The same workflow builds the package, and a `v*` tag attaches it to a GitHub release, with its source and a file with checksums. The tests are written for an ordinary user, not `root`, and for any umask.
 
 ## The connector guide and its example
 
@@ -181,16 +181,16 @@ mk-build-deps --install --remove --root-cmd sudo debian/control
 ```
 
 ```bash
-dpkg-buildpackage -us -uc -b
+dpkg-buildpackage -us -uc
 ```
 
 ```bash
-lintian --info ../pardus-connector_0.3.0_all.deb
+lintian --info ../pardus-connector_0.3.0_amd64.changes
 ```
 
-The package is `../pardus-connector_0.3.0_all.deb`; `../pact_0.3.0_all.deb` is the empty one that brings it to PCs with `pact` 0.1.0. Without such a machine, build it in a clean Debian 13 container, e.g. `podman run --rm -it -v "$PWD":/src:ro docker.io/library/debian:trixie`, with the same commands on a copy of `/src`.
+The package is `../pardus-connector_0.3.0_all.deb`. In a release, CI calls the file `pardus-connector-all_0.3.0_all.deb`, because it has everything (#158); the package's name stays. Its source is `../pardus-connector_0.3.0.dsc` with `../pardus-connector_0.3.0.tar.xz`. Without such a machine, build it in a clean Debian 13 container, e.g. `podman run --rm -it -v "$PWD":/src:ro docker.io/library/debian:trixie`, with the same commands on a copy of `/src`.
 
-- The units and the D-Bus and polkit files come from `system/`, through `debian/pardus-connector.install`. The Turkish `.mo` file and the shell completion for bash, zsh and fish are made during the build, in `debian/rules`.
+- The units, the D-Bus and polkit files and the menu entry come from `system/`, through `debian/pardus-connector.install`. The Turkish `.mo` file and the shell completion for bash, zsh and fish are made during the build, in `debian/rules`.
 - `debian/pardus-connector.postrm` deletes pardus-connector's connections when the package is purged. pardus-connector's code is gone by then, so it finds them as `profile_uuid` in `src/pardus_connector/backends/networkmanager.py` names them, from the profiles left in `/etc/pardus-connector/profiles`: change both together.
 - `debian/pardus-connector.postinst` runs `src/pardus_connector/upgrade.py` when the package is installed for the first time, which takes over what `pact` 0.1.0 left (#100). The constants `OLD_…` in `src/pardus_connector/utils.py` have its names. Apart from those, the name `pact` stays only in the text that connections' UUIDs are made from: another text would give every PC new connections next to its old ones.
 - Packages with connectors activate the trigger in `debian/pardus-connector.triggers`, and `debian/pardus-connector.postinst` then restarts the service. The guide names that trigger, so don't rename it.

@@ -239,19 +239,20 @@ def test_the_menu_entry():
     for name in ("GenericName", "Comment", "Keywords"):
         assert values[f"{name}[tr]"] != values[name]
     scripts = tomllib.loads((SYSTEM.parent / "pyproject.toml").read_text())["project"]["scripts"]
-    assert scripts[values["Exec"]] == "pardus_connector.gui.__main__:main"
-    install = (SYSTEM.parent / "debian" / "pardus-connector-gui.install").read_text()
+    program, command = values["Exec"].split()  # one command for everything (#158)
+    assert scripts == {program: "pardus_connector.cli.__main__:main"} and command == "gui"
+    install = (SYSTEM.parent / "debian" / "pardus-connector.install").read_text()
     assert f"system/{gui_utils.APP_ID}.desktop usr/share/applications/" in install
     assert f"system/{gui_utils.APP_ID}.svg usr/share/icons/hicolor/scalable/apps/" in install
 
 
 def test_nothing_else_needs_gtk():
-    """A PC with only the daemon and the command has no GTK, so nothing outside ``gui`` may load it."""
+    """Only the window loads GTK, which takes long (#158). The command loads the window only when it is asked for it."""
     package = SYSTEM.parent / "src" / "pardus_connector"
     for path in package.rglob("*.py"):
         if path.parent.name != "gui":
             text = path.read_text(encoding="utf-8")
-            assert "Gtk" not in text and "pardus_connector.gui" not in text, path
+            assert "Gtk" not in text and not re.search(r"^(import|from) pardus_connector\.gui\b", text, re.M), path
 
 
 def test_nothing_else_needs_textual():
@@ -261,4 +262,4 @@ def test_nothing_else_needs_textual():
         if path.parent.name != "tui":
             text = path.read_text(encoding="utf-8")
             assert not re.search(r"^\s*(import|from) (textual|rich)\b", text, re.M) and "PolkitAgent" not in text, path
-            assert "pardus_connector.tui" not in text, path
+            assert not re.search(r"^(import|from) pardus_connector\.tui\b", text, re.M), path

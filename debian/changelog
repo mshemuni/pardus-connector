@@ -22,13 +22,16 @@ pardus-connector (0.3.0) unstable; urgency=medium
     authorities` lists them. Only templates that this PC may use count (#146).
   * A PC that joined the domain with winbind needs no /etc/krb5.keytab any
     more to request certificates and to read Active Directory (#145).
-  * New package pardus-connector-gui (#118): the program Pardus Connector, a
-    window for the profiles. Users create, change and delete their own profile
-    in it without an administrator's password, and enter the new password after
-    the network refused the old one. The main package still needs no GTK.
-  * New package pardus-connector-tui (#119): the same in a terminal, for PCs
-    without a desktop and over SSH. Where no desktop can ask for a password,
-    it asks for it itself.
+  * New: the window Pardus Connector for the profiles (#118), in the menu and
+    with `pardus-connector gui`. Users create, change and delete their own
+    profile in it without an administrator's password, and enter the new
+    password after the network refused the old one.
+  * New: `pardus-connector tui` (#119), the same in a terminal, for PCs without
+    a desktop and over SSH. Where no desktop can ask for a password, it asks
+    for it itself.
+  * This one package has everything, so it needs GTK 4 and Textual now (#158).
+    The released file is called pardus-connector-all_0.3.0_all.deb. The empty
+    package pact is gone.
   * A guide for writing connectors, in English and Turkish, with an example
     package (#122). Connectors from other packages can now use the login to the
     PC as domain-login does, and the service restarts by itself when such a
@@ -73,7 +76,7 @@ pardus-connector (0.3.0) unstable; urgency=medium
   * Removing the package takes it out of PAM first, and deletes the password of
     whoever is logged in from NetworkManager.
 
- -- Mohammad NIAEI <m.shemuni@gmail.com>  Thu, 24 Dec 2026 18:00:00 +0300
+ -- Mohammad NIAEI <m.shemuni@gmail.com>  Mon, 28 Dec 2026 19:40:00 +0300
 
 pardus-connector (0.2.0) unstable; urgency=medium
 

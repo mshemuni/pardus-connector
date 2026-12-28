@@ -578,6 +578,32 @@ def test_the_installed_command_runs():
     assert "connectors" in result.stdout
 
 
+@pytest.mark.parametrize("command", ["gui", "tui"])
+def test_the_window_and_the_terminal_view_are_commands(cli, own_file, monkeypatch, command):
+    """#158: they get the language, and what is wrong with the settings files, which nobody sees on standard error of a menu entry."""
+    shown = []
+    monkeypatch.setattr(f"pardus_connector.{command}.__main__.main", lambda language, problems: shown.append((language, [each.field for each in problems])))
+    own_file.write_text("[general]\nlanguage = de\n")
+    assert cli(command).code == 0
+    assert cli("--language", "tr", command).code == 0
+    assert shown == [("en", [str(own_file)]), ("tr", [])]
+    assert command in cli("--help").out
+
+
+def test_only_the_window_and_the_terminal_view_load_their_libraries():
+    """They take long to load, and a service or a script needs neither (#158)."""
+    code = """
+import sys
+from pardus_connector.cli.__main__ import run
+from pardus_connector.client import Client
+assert run(["--help"], Client(), terminal=False) == 0
+import pardus_connector.daemon
+print([name for name in sys.modules if name.split(".")[0] in ("textual", "rich") or name.startswith(("pardus_connector.gui", "pardus_connector.tui", "gi.repository.Gtk"))])
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert result.stdout.splitlines()[-1] == "[]"
+
+
 def test_ctrl_c_ends_the_wait(cli, client, monkeypatch):
     store(client)
     monkeypatch.setattr(client, "apply", lambda name: (_ for _ in ()).throw(KeyboardInterrupt()))

@@ -79,37 +79,30 @@ jobs:
           changelog=$(dpkg-parsechangelog --show-field Version)
           echo "pyproject.toml: $version, debian/changelog: $changelog"
           test "$version" = "$changelog"
-      - name: Build as an ordinary user (the build runs every test)
+      - name: Build the package and its source as an ordinary user (the build runs every test)
         run: |
           DEBIAN_FRONTEND=noninteractive mk-build-deps --install --remove \
             --tool 'apt-get -y -qq --no-install-recommends' debian/control >/dev/null
           rm -f pardus-connector-build-deps_*
           useradd --create-home builder
           mkdir /home/builder/build && cp -r . /home/builder/build/pardus-connector && chown -R builder: /home/builder/build
-          su builder -c 'cd ~/build/pardus-connector && dpkg-buildpackage -us -uc -b'
-          mkdir out && cp /home/builder/build/*.deb out/
+          su builder -c 'cd ~/build/pardus-connector && dpkg-buildpackage -us -uc'
+          mkdir out && cp /home/builder/build/*.deb /home/builder/build/*.dsc /home/builder/build/*.tar.xz out/
       - name: Lintian
-        run: su builder -c 'lintian --info --fail-on error ~/build/*.deb'
+        run: su builder -c 'lintian --info --fail-on error ~/build/*.changes'
       - name: Install it on a clean system
         run: |
           # What the build needed goes away first, so that what is there afterwards came with the package.
           DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq --autoremove pardus-connector-build-deps >/dev/null
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./out/pardus-connector_*.deb >/dev/null
           test ! -e /var/lib/pact  # nothing to take over (#100)
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./out/pact_*.deb >/dev/null
           pardus-connector --language en --help >/dev/null
           pardus-connector --language tr --help >/dev/null
           python3 -I -c 'import pardus_connector.daemon.service, pardus_connector.cli.commands'
-      - name: Install the window, which alone needs GTK (#118)
+      - name: Start the window and the terminal view (#158)
         run: |
-          if dpkg --status libgtk-4-1 >/dev/null 2>&1 || test -e /usr/bin/pardus-connector-gui; then exit 1; fi
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./out/pardus-connector-gui_*.deb >/dev/null
-          pardus-connector-gui 2>&1 | grep "There is no screen"
-      - name: Install the terminal view, which alone needs Textual (#119)
-        run: |
-          if dpkg --status python3-textual >/dev/null 2>&1 || test -e /usr/bin/pardus-connector-tui; then exit 1; fi
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./out/pardus-connector-tui_*.deb >/dev/null
-          pardus-connector-tui </dev/null 2>&1 | grep "There is no terminal"
+          pardus-connector gui 2>&1 | grep "There is no screen"
+          pardus-connector tui </dev/null 2>&1 | grep "There is no terminal"
           python3 -I -c 'import pardus_connector.tui.app, pardus_connector.tui.agent'
       - name: Build the example connector's package, and install it next to pardus-connector (#122)
         run: |
@@ -129,7 +122,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deb
-          path: out/*.deb
+          path: out/*
           if-no-files-found: error
 
   release:
@@ -145,12 +138,15 @@ jobs:
           name: deb
       - name: Check that the tag names the package's version
         run: |
-          ls *.deb
+          ls
           test -f "pardus-connector_${GITHUB_REF_NAME#v}_all.deb"
-          test -f "pardus-connector-gui_${GITHUB_REF_NAME#v}_all.deb"
-          test -f "pardus-connector-tui_${GITHUB_REF_NAME#v}_all.deb"
-          test -f "pact_${GITHUB_REF_NAME#v}_all.deb"  # brings it to PCs with pact 0.1.0 (#100)
-      - name: Attach the packages to a release
+          test -f "pardus-connector_${GITHUB_REF_NAME#v}.dsc"  # the source
+          test -f "pardus-connector_${GITHUB_REF_NAME#v}.tar.xz"
+      - name: Attach the package, its source and their checksums to a release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" *.deb --repo "$GITHUB_REPOSITORY" --title "pardus-connector ${GITHUB_REF_NAME#v}" --generate-notes
+        run: |
+          # The file's name says that it has everything (#158). The package in it is called pardus-connector.
+          mv "pardus-connector_${GITHUB_REF_NAME#v}_all.deb" "pardus-connector-all_${GITHUB_REF_NAME#v}_all.deb"
+          sha256sum *.deb *.dsc *.tar.xz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" *.deb *.dsc *.tar.xz SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "pardus-connector ${GITHUB_REF_NAME#v}" --generate-notes

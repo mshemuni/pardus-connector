@@ -930,9 +930,9 @@ def test_the_password_for_somebody_elses_settings_is_not_given(gui, client, monk
 def test_without_a_screen():
     environment = {name: value for name, value in os.environ.items() if name not in ("DISPLAY", "WAYLAND_DISPLAY", "GDK_BACKEND")}
     environment |= {"LANGUAGE": "en", "LANG": "en_US.UTF-8"}
-    result = subprocess.run([sys.executable, "-m", "pardus_connector.gui"], env=environment, capture_output=True, text=True, timeout=30)
+    result = subprocess.run([sys.executable, "-m", "pardus_connector.cli", "gui"], env=environment, capture_output=True, text=True, timeout=30)
     assert result.returncode == 1
-    assert result.stderr.splitlines()[-1] == "There is no screen here to show the window on. In a terminal, use `pardus-connector`."
+    assert result.stderr.splitlines()[-1] == "There is no screen here to show the window on. In a terminal, use `pardus-connector tui`."
 
 
 def test_warnings_are_shown_at_once(gui):

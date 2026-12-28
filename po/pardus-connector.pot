@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: pardus-connector 0.3.0\n"
 "Report-Msgid-Bugs-To: https://github.com/mshemuni/pardus-connector/issues\n"
-"POT-Creation-Date: 2026-12-28 12:34+0300\n"
+"POT-Creation-Date: 2026-12-28 19:31+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -662,6 +662,14 @@ msgstr ""
 #: src/pardus_connector/cli/commands.py
 #, python-brace-format
 msgid "Not checked, because that needs an administrator: {names}"
+msgstr ""
+
+#: src/pardus_connector/cli/commands.py
+msgid "Open the window for the profiles."
+msgstr ""
+
+#: src/pardus_connector/cli/commands.py
+msgid "Show the profiles in a full-screen view in the terminal."
 msgstr ""
 
 #: src/pardus_connector/cli/commands.py src/pardus_connector/daemon/service.py
@@ -2498,7 +2506,7 @@ msgid "The window needs GTK 4 for Python, from the packages python3-gi and gir1.
 msgstr ""
 
 #: src/pardus_connector/gui/__main__.py
-msgid "There is no screen here to show the window on. In a terminal, use `pardus-connector`."
+msgid "There is no screen here to show the window on. In a terminal, use `pardus-connector tui`."
 msgstr ""
 
 #: src/pardus_connector/gui/sidebar.py
@@ -2631,7 +2639,7 @@ msgid "Remove the file"
 msgstr ""
 
 #: src/pardus_connector/tui/__main__.py
-msgid "There is no terminal here to show the view in. For scripts, use `pardus-connector`."
+msgid "There is no terminal here to show the view in. For scripts, use the other commands of `pardus-connector`."
 msgstr ""
 
 #: src/pardus_connector/tui/__main__.py

@@ -5,23 +5,13 @@ pardus-connector manages 802.1X network authentication on Pardus, on cable and W
 
 ## Installing
 
-pardus-connector is installed from its Debian package, for Pardus 25. Build it as [CONTRIBUTING.md](CONTRIBUTING.md#debian-package) says, then install it with its dependencies, which all come from the Pardus repositories:
+pardus-connector is installed from its Debian package, for Pardus 25. Download `pardus-connector-all_0.3.0_all.deb` from the [releases](https://github.com/mshemuni/pardus-connector/releases), or build it as [CONTRIBUTING.md](CONTRIBUTING.md#debian-package) says; the file is called `pardus-connector_0.3.0_all.deb` then. Install it with its dependencies, which all come from the Pardus repositories:
 
 ```bash
-sudo apt install ./pardus-connector_0.3.0_all.deb
+sudo apt install ./pardus-connector-all_0.3.0_all.deb
 ```
 
-The window is in a package of its own, because it needs GTK 4. A PC without it has the daemon and the command only:
-
-```bash
-sudo apt install ./pardus-connector_0.3.0_all.deb ./pardus-connector-gui_0.3.0_all.deb
-```
-
-So is the same program for a terminal, without a desktop or over SSH:
-
-```bash
-sudo apt install ./pardus-connector_0.3.0_all.deb ./pardus-connector-tui_0.3.0_all.deb
-```
+The package in that file is called `pardus-connector`, and has everything: the service, the command, the window and the view for a terminal. So it also brings GTK 4, to a PC without a desktop too. Packages with only a part of it are planned.
 
 The daemon (`pardus-connector.service`) and the daily renewal timer (`pardus-connector-renew.timer`) are enabled and started. Until a profile is created, nothing about the network changes. pardus-connector can't be installed together with `pardus-8021x`.
 
@@ -29,11 +19,11 @@ Upgrading restarts the daemon, and connections stay up. Removing pardus-connecto
 
 ### Upgrading from `pact`
 
-Until version 0.2.0, pardus-connector was called `pact`. Installing `pardus-connector` on a PC with `pact` 0.1.0 replaces it and takes over its profiles, settings, certificates and backups, after backing them up. The connection in use stays up. Where the packages come from a repository, `apt upgrade` does this by itself, through an empty package `pact` that can be removed afterwards.
+Until version 0.2.0, pardus-connector was called `pact`. Installing `pardus-connector` on a PC with `pact` 0.1.0 replaces it and takes over its profiles, settings, certificates and backups, after backing them up. The connection in use stays up. An empty package `pact` 0.2.0 isn't needed and can be removed.
 
 - The command is `pardus-connector` now; there is no command `pact` any more.
 - The settings are in `/etc/pardus-connector/pardus-connector.ini`. Without a `cable_prefix` there, cable connections are now called `pardus-connector-eno1` instead of `pact-eno1`.
-- `/var/lib/pact` stays as a link to `/var/lib/pardus-connector`, because a connection in use has the old paths of its files until it is next activated. Purging `pardus-connector` removes it. If you installed the package file by hand, purging `pact` removes it too: reboot or reconnect before that.
+- `/var/lib/pact` stays as a link to `/var/lib/pardus-connector`, because a connection in use has the old paths of its files until it is next activated. Purging `pardus-connector` removes it. Purging `pact` 0.1.0 removes it too: reboot or reconnect before that.
 - What you set up elsewhere under the old names isn't taken over, such as your own polkit rules for `tr.org.pardus.pact.*` (now `tr.org.pardus.connector.*`), changes to `pact.service` or a disabled `pact-renew.timer`.
 
 ## The program Pardus Connector
@@ -51,15 +41,15 @@ Everything can be done with the keyboard: Ctrl+N starts a new profile, Ctrl+W cl
 To start it from a terminal, or to see why it doesn't start:
 
 ```bash
-pardus-connector-gui
+pardus-connector gui
 ```
 
 ### In a terminal
 
-`pardus-connector-tui` does the same in a text console, over SSH or in any terminal of at least 80 × 24 characters:
+`pardus-connector tui` does the same in a text console, over SSH or in any terminal of at least 80 × 24 characters:
 
 ```bash
-pardus-connector-tui
+pardus-connector tui
 ```
 
 - The last line shows the keys that can be used now, such as `n` for a new profile. They can also be clicked. Tab goes from one field to the next, and Enter opens a list or saves. Ctrl+Q quits at any time.

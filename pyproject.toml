@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pardus-connector"
-version = "0.3.0"
+version = "0.3.1"
 description = "Pardus Connectivity: manages 802.1X authentication on Pardus"
 readme = "README.md"
 license = "AGPL-3.0-or-later"

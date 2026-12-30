@@ -834,6 +834,38 @@ def test_looking_up_the_ca(gui, client):
     assert client.sent[0].settings["issuer"] == b"PEM\n" and client.sent[0].settings["template"] == "One"
 
 
+def test_what_looks_up_the_ca_can_be_seen(gui, client, monkeypatch):
+    """Also if the form is on the screen before the settings of its connector are known, as with the real daemon (#161)."""
+    from gi.repository import Gtk
+
+    client.directory = Directory("dc1.example.org", (Authority("ca1.example.org", "Example CA", templates=(Template("One"), Template("Two"))),))
+    drawn, defaults = threading.Event(), client.defaults
+
+    def slowly(*arguments):
+        assert drawn.wait(10)
+        return defaults(*arguments)
+
+    monkeypatch.setattr(client, "defaults", slowly)
+    gui = gui()
+    gui.window.new_button.emit("clicked")
+    wait_for(lambda: gui.window.editor is not None and gui.window.editor.get_height() > 0)
+    drawn.set()
+    wait_for(lambda: at_rest(gui.window))
+    editor = gui.window.editor
+    frame = editor._lookup.get_ancestor(Gtk.Frame)
+
+    def whole(widget):
+        found, place = widget.compute_bounds(frame)
+        return found and widget.get_mapped() and place.get_y() > 0 and place.get_y() + place.get_height() <= frame.get_height()
+
+    editor.connector.choose("from-ca")
+    wait_for(lambda: at_rest(gui.window) and whole(editor.look_up))
+    press(gui.window, editor.look_up)
+    wait_for(lambda: whole(editor.options))
+    editor.options.choose("One")
+    wait_for(lambda: editor.options is None and whole(editor._lookup.get_last_child()))
+
+
 def test_active_directory_cannot_be_asked(gui, client):
     client.directory = AccessDenied()
     gui = gui()

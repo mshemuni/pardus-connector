@@ -126,9 +126,10 @@ class Editor(Gtk.Box):
             self.look_up = widgets.text_button(lookup.button, self.filling.ask_directory)
             self.look_up.set_halign(Gtk.Align.START)
             parts.append(self.look_up)
+        # First of all: GTK doesn't measure a hidden box again when it gets something, not even once it is shown (#161).
+        self._lookup.set_visible(bool(parts))
         for part in parts:
             self._lookup.append(part)
-        self._lookup.set_visible(bool(parts))
         if self.options is not None:
             self.options.grab_focus()
 

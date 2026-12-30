@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pardus-connector"
-version = "0.3.1"
+version = "0.3.2"
 description = "Pardus Connectivity: manages 802.1X authentication on Pardus"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -40,8 +40,8 @@ est-certificate = "pardus_connector.connectors.est:EstCertificate"
 scep-certificate = "pardus_connector.connectors.scep:ScepCertificate"
 
 [project.optional-dependencies]
-# Pardus 25 ships python3-textual 2.1.2, and the terminal view is written for it (Q24).
-tui = ["textual>=2.1,<3"]
+# Pardus 25 ships python3-textual 2.1.2, and the terminal view is written for it (Q24). It also uses rich itself (13.9.4).
+tui = ["textual>=2.1,<3", "rich>=13.3.3"]
 # Pardus 25 ships python3-pytest 8.3.5.
 dev = ["pytest>=8.3"]
 

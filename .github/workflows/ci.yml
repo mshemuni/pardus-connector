@@ -90,6 +90,16 @@ jobs:
           mkdir out && cp /home/builder/build/*.deb /home/builder/build/*.dsc /home/builder/build/*.tar.xz out/
       - name: Lintian
         run: su builder -c 'lintian --info --fail-on error ~/build/*.changes'
+      - name: Build it again with only what a build without tests needs (#162)
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq --autoremove pardus-connector-build-deps >/dev/null
+          export DEB_BUILD_PROFILES=nocheck DEB_BUILD_OPTIONS=nocheck
+          DEBIAN_FRONTEND=noninteractive mk-build-deps --install --remove \
+            --tool 'apt-get -y -qq --no-install-recommends' debian/control >/dev/null
+          rm -f pardus-connector-build-deps_*
+          if python3 -c 'import textual' 2>/dev/null; then exit 1; fi  # only the tests need it
+          su builder -c 'cd ~/build/pardus-connector && dpkg-buildpackage -us -uc -b'
+          dpkg-deb -c /home/builder/build/pardus-connector_*.deb | grep completions/pardus-connector
       - name: Install it on a clean system
         run: |
           # What the build needed goes away first, so that what is there afterwards came with the package.
@@ -99,6 +109,7 @@ jobs:
           pardus-connector --language en --help >/dev/null
           pardus-connector --language tr --help >/dev/null
           python3 -I -c 'import pardus_connector.daemon.service, pardus_connector.cli.commands'
+          command -v pki  # recommended, for certificates from SCEP servers (#164)
       - name: Start the window and the terminal view (#158)
         run: |
           pardus-connector gui 2>&1 | grep "There is no screen"

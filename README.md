@@ -5,10 +5,10 @@ pardus-connector manages 802.1X network authentication on Pardus, on cable and W
 
 ## Installing
 
-pardus-connector is installed from its Debian package, for Pardus 25. Download `pardus-connector-all_0.3.0_all.deb` from the [releases](https://github.com/mshemuni/pardus-connector/releases), or build it as [CONTRIBUTING.md](CONTRIBUTING.md#debian-package) says; the file is called `pardus-connector_0.3.0_all.deb` then. Install it with its dependencies, which all come from the Pardus repositories:
+pardus-connector is installed from its Debian package, for Pardus 25. Download `pardus-connector-all_0.3.2_all.deb` from the [releases](https://github.com/mshemuni/pardus-connector/releases), or build it as [CONTRIBUTING.md](CONTRIBUTING.md#debian-package) says; the file is called `pardus-connector_0.3.2_all.deb` then. Install it with its dependencies, which all come from the Pardus repositories:
 
 ```bash
-sudo apt install ./pardus-connector-all_0.3.0_all.deb
+sudo apt install ./pardus-connector-all_0.3.2_all.deb
 ```
 
 The package in that file is called `pardus-connector`, and has everything: the service, the command, the window and the view for a terminal. So it also brings GTK 4, to a PC without a desktop too. Packages with only a part of it are planned.

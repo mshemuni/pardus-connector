@@ -1,3 +1,11 @@
+pardus-connector (0.3.1) unstable; urgency=medium
+
+  * The window's form shows the button "Look them up" again (#161), and the
+    text above it. They were cut off at the end of the form with the connector
+    enrolled-certificate, so only the keyboard reached the button.
+
+ -- Mohammad NIAEI <m.shemuni@gmail.com>  Wed, 30 Dec 2026 08:04:17 +0300
+
 pardus-connector (0.3.0) unstable; urgency=medium
 
   * New connector domain-login (#113): whoever logs in to the PC with a domain

@@ -70,6 +70,8 @@ pardus-connector create office --wired eno1 --connector user-password --identity
 pardus-connector status office
 ```
 
+Everyone may use `list`, `status` and `check`, and change their own profiles. Everything about the profiles of the machine and of other people needs an administrator. Without `sudo`, each such command asks for the password again, also right after the last one. With `sudo`, only `sudo` itself asks, and not every time.
+
 With a profile for the machine itself (`--machine`), a cable is only used after a login. Where nothing asks for 802.1X, such as at home, the PC waits for as long as the cable is in, and has no network there. It doesn't take another connection by itself. You can choose one in the network menu until the cable is plugged in again, or delete the profile.
 
 Some switch ports let every PC in. If the network refuses the login there, the cable works all the same, and `status` says that the login was refused.
@@ -114,11 +116,7 @@ sudo pardus-connector create office --machine --wired eno1 --connector est-certi
 - The certificate is for the PC's full host name, or for the name given with `--dns-name`.
 - If a person has to approve the request first, pardus-connector asks for the certificate again every day, and so does `sudo pardus-connector certificate renew`.
 
-SCEP (Simple Certificate Enrolment Protocol) does the same job, and is older. Many network devices use it, and Microsoft's CA speaks it with its Network Device Enrollment Service (NDES). For SCEP, pardus-connector uses strongSwan's tool `pki`:
-
-```bash
-sudo apt install strongswan-pki libstrongswan-extra-plugins
-```
+SCEP (Simple Certificate Enrolment Protocol) does the same job, and is older. Many network devices use it, and Microsoft's CA speaks it with its Network Device Enrollment Service (NDES). For SCEP, pardus-connector uses strongSwan's tool `pki`. It is in the packages `strongswan-pki` and `libstrongswan-extra-plugins`, which `apt` installs together with pardus-connector:
 
 ```bash
 sudo pardus-connector create office --machine --wired eno1 --connector scep-certificate --scep-url http://ca.example.org/certsrv/mscep/mscep.dll --ask-password --issuer issuing-ca.pem --ca-cert radius-ca.pem --server-name radius.example.org

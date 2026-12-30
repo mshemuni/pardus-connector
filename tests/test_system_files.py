@@ -1,6 +1,8 @@
 """Tests for the files the package installs (#37): they must agree with the code."""
 
+import ast
 import configparser
+import os
 import re
 import subprocess
 import sys
@@ -263,3 +265,75 @@ def test_nothing_else_needs_textual():
             text = path.read_text(encoding="utf-8")
             assert not re.search(r"^\s*(import|from) (textual|rich)\b", text, re.M) and "PolkitAgent" not in text, path
             assert not re.search(r"^(import|from) pardus_connector\.tui\b", text, re.M), path
+
+
+# --- the packages it needs (#164) --------------------------------------------------------------------
+
+# The Debian package of each module and GObject library that the code imports.
+LIBRARIES = {
+    "click": "python3-click",
+    "cryptography": "python3-cryptography",
+    "gi": "python3-gi",
+    "impacket": "python3-impacket",
+    "rich": "python3-rich",
+    "tdb": "python3-tdb",
+    "textual": "python3-textual",
+    "Gdk": "gir1.2-gtk-4.0",
+    "Gio": "gir1.2-glib-2.0",
+    "GLib": "gir1.2-glib-2.0",
+    "Gtk": "gir1.2-gtk-4.0",
+    "Pango": "gir1.2-pango-1.0",
+    "Polkit": "gir1.2-polkit-1.0",
+    "PolkitAgent": "gir1.2-polkit-1.0",
+}
+
+
+def packages(field: str) -> set[str]:
+    """The packages in a field of debian/control, without those that only the tests need."""
+    text = (SYSTEM.parent / "debian" / "control").read_text()
+    block = re.search(rf"^{field}:\n((?: .+\n)+)", text, re.M)[1]
+    return {line.split()[0].rstrip(",") for line in block.splitlines() if "<!nocheck>" not in line}
+
+
+def imported() -> set[str]:
+    """The modules and GObject libraries that the code imports from elsewhere, also inside functions."""
+    found = set()
+    for path in (SYSTEM.parent / "src").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.module == "gi.repository":
+                found |= {alias.name for alias in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                found.add(node.module.split(".")[0])
+            elif isinstance(node, ast.Import):
+                found |= {alias.name.split(".")[0] for alias in node.names}
+    return found - sys.stdlib_module_names - {"pardus_connector"}
+
+
+def test_the_package_names_every_library():
+    """One that only comes because another package needs it can be gone one day."""
+    assert imported() == set(LIBRARIES)
+    optional = {"python3-impacket", "python3-tdb"}  # for PCs in a domain, and loaded only there
+    assert set(LIBRARIES.values()) - optional <= packages("Depends")
+    assert optional <= packages("Recommends")
+
+
+def test_the_package_names_every_package_that_an_error_names():
+    scep = {enrollment_utils.PKI_PACKAGE, enrollment_utils.PKI_HTTP_PACKAGE}
+    assert scep <= packages("Recommends")  # every PC can use this connector
+    assert set(root_utils.SAMBA_PASSWORD_TOOLS.values()) <= packages("Recommends") | packages("Suggests")
+
+
+def test_a_build_without_the_tests_has_what_it_needs():
+    """debian/rules runs the command to make the shell completion, also with the build profile nocheck (#162)."""
+    code = (
+        "import runpy, sys\n"
+        "try: runpy.run_module('pardus_connector.cli', run_name='__main__')\n"
+        "except SystemExit: pass\n"
+        "print(*{name.split('.')[0] for name in sys.modules}, file=sys.stderr)"
+    )
+    environment = {**os.environ, "_PARDUS_CONNECTOR_COMPLETE": "bash_source"}
+    result = subprocess.run([sys.executable, "-c", code], env=environment, capture_output=True, text=True, check=True)
+    assert "pardus-connector" in result.stdout
+    loaded = set(result.stderr.split()) & set(LIBRARIES)
+    assert {"click", "cryptography"} <= loaded
+    assert {LIBRARIES[name] for name in loaded} <= packages("Build-Depends")

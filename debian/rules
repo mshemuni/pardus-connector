@@ -4,6 +4,8 @@ export PYBUILD_NAME = pardus-connector
 # The only package. It has the service, the command, the window and the terminal view (#158).
 ROOT = debian/pardus-connector
 export PYBUILD_DESTDIR = $(ROOT)
+# The shell completion below runs the command, which needs python3-click and python3-cryptography even with the
+# build profile nocheck (#162).
 # The tests read po/ and src/ next to them, and import pardus-connector from the build directory.
 export PYBUILD_TEST_ARGS = {dir}/tests
 

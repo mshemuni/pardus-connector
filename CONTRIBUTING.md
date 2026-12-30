@@ -84,7 +84,7 @@ pardus-connector speaks English and Turkish (`todo.md` 3.5). Texts are written i
 After adding or changing a text, update the template and the Turkish file, then translate whatever `msgmerge` marks as new or fuzzy:
 
 ```bash
-xgettext --language=Python --keyword=N_ --from-code=UTF-8 --add-comments=Translators: --add-location=file --no-wrap --package-name=pardus-connector --package-version=0.3.1 --copyright-holder="the pardus-connector authors" --msgid-bugs-address=https://github.com/mshemuni/pardus-connector/issues --output=po/pardus-connector.pot $(find src -name '*.py' | sort)
+xgettext --language=Python --keyword=N_ --from-code=UTF-8 --add-comments=Translators: --add-location=file --no-wrap --package-name=pardus-connector --package-version=0.3.2 --copyright-holder="the pardus-connector authors" --msgid-bugs-address=https://github.com/mshemuni/pardus-connector/issues --output=po/pardus-connector.pot $(find src -name '*.py' | sort)
 ```
 
 ```bash
@@ -185,10 +185,10 @@ dpkg-buildpackage -us -uc
 ```
 
 ```bash
-lintian --info ../pardus-connector_0.3.1_amd64.changes
+lintian --info ../pardus-connector_0.3.2_amd64.changes
 ```
 
-The package is `../pardus-connector_0.3.1_all.deb`. In a release, CI calls the file `pardus-connector-all_0.3.1_all.deb`, because it has everything (#158); the package's name stays. Its source is `../pardus-connector_0.3.1.dsc` with `../pardus-connector_0.3.1.tar.xz`. Without such a machine, build it in a clean Debian 13 container, e.g. `podman run --rm -it -v "$PWD":/src:ro docker.io/library/debian:trixie`, with the same commands on a copy of `/src`.
+The package is `../pardus-connector_0.3.2_all.deb`. In a release, CI calls the file `pardus-connector-all_0.3.2_all.deb`, because it has everything (#158); the package's name stays. Its source is `../pardus-connector_0.3.2.dsc` with `../pardus-connector_0.3.2.tar.xz`. Without such a machine, build it in a clean Debian 13 container, e.g. `podman run --rm -it -v "$PWD":/src:ro docker.io/library/debian:trixie`, with the same commands on a copy of `/src`.
 
 - The units, the D-Bus and polkit files and the menu entry come from `system/`, through `debian/pardus-connector.install`. The Turkish `.mo` file and the shell completion for bash, zsh and fish are made during the build, in `debian/rules`.
 - `debian/pardus-connector.postrm` deletes pardus-connector's connections when the package is purged. pardus-connector's code is gone by then, so it finds them as `profile_uuid` in `src/pardus_connector/backends/networkmanager.py` names them, from the profiles left in `/etc/pardus-connector/profiles`: change both together.
